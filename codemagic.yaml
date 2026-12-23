@@ -1,12 +1,12 @@
 workflows:
   porthole-sidestore:
-    name: Porthole SideStore IPA
+    name: Porthole standard and memory IPAs
     instance_type: mac_mini_m2
     max_build_duration: 45
     environment:
       xcode: '27.1'
     scripts:
-      - name: Build and audit the SideStore IPA
+      - name: Build and audit both IPAs
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR"
@@ -37,8 +37,14 @@ workflows:
           version=$(awk '/^ *MARKETING_VERSION: / {print $2; exit}' app/project.yml)
           build=$(awk '/^ *CURRENT_PROJECT_VERSION: / {print $2; exit}' app/project.yml)
           mkdir -p "$build_root/out"
-          result="$build_root/out/Porthole-$version-$build-sidestore.ipa"
-          tools/package_app.sh "$build_root/DD/Build/Products/Release-iphoneos/Porthole.app" "$result" --sidestore
-          tools/audit_ipa.sh "$result"
+          app="$build_root/DD/Build/Products/Release-iphoneos/Porthole.app"
+          standard="$build_root/out/Porthole-$version-$build.ipa"
+          memory="$build_root/out/Porthole-$version-$build-memory.ipa"
+          tools/package_app.sh "$app" "$standard"
+          tools/audit_ipa.sh "$standard"
+          tools/package_app.sh "$app" "$memory" --sidestore
+          tools/audit_ipa.sh "$memory"
+          (cd "$build_root/out" && shasum -a 256 ./*.ipa > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
     artifacts:
-      - build/codemagic/out/*-sidestore.ipa
+      - build/codemagic/out/*.ipa
+      - build/codemagic/out/SHA256SUMS.txt
