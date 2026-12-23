@@ -9,7 +9,7 @@ import os
 struct TelemetrySample {
     var time = Date()
     var fps = 0.0            // presents per second over the last interval
-    var lowFPS = 0.0         // worst of the last 30 readings
+    var lowFPS = 0.0         // reciprocal of the average of the slowest 1% of recent present intervals
     var cpuPercent = 0.0     // all of this app's threads; 100 = one full core
     var threads = 0
     var footprintMB = 0.0    // what iOS counts against the app (phys_footprint)
@@ -104,7 +104,8 @@ final class Telemetry {
     private var timer: Timer?
     private var lastPresents: UInt64 = 0
     private var lastTick = Date()
-    private var recentFPS: [Double] = []
+    private var frameIntervals = [UInt32](repeating: 0, count: 2048)
+    private var lastLowFPS = 0.0
     private var ticks = 0
     // Whole-session tallies for compatibility reports (see CompatStore).
     private var sessionFPS: [Double] = []
@@ -129,7 +130,7 @@ final class Telemetry {
         guard timer == nil else { return }
         Task { @MainActor in CPUClampMonitor.shared.start() }
         UIDevice.current.isBatteryMonitoringEnabled = true
-        lastPresents = madeira_frame_count(); lastTick = Date(); recentFPS = []; ticks = 0
+        lastPresents = madeira_frame_count(); lastTick = Date(); lastLowFPS = 0; ticks = 0
         sessionFPS = []; sessionHeat = 0; sessionStart = Date()
         let level = Double(UIDevice.current.batteryLevel)
         startBattery = level >= 0 ? (level, Date()) : nil
@@ -182,11 +183,14 @@ final class Telemetry {
         let seconds = now.timeIntervalSince(lastTick)
         let fps = seconds > 0 && presents >= lastPresents ? Double(presents - lastPresents) / seconds : 0
         lastPresents = presents; lastTick = now
-        recentFPS.append(fps); if recentFPS.count > 30 { recentFPS.removeFirst() }
-
         var s = TelemetrySample()
-        s.time = now; s.fps = fps; s.lowFPS = recentFPS.min() ?? fps
-        (s.cpuPercent, s.threads) = Self.cpu()
+        s.time = now; s.fps = fps
+        let cpu = Self.cpu()
+        s.cpuPercent = cpu.percent; s.threads = cpu.threads
+        let detailWanted = Self.detailWanted
+        let logPacing = (ticks + 1) % 15 == 0
+        if detailWanted || logPacing { measureFramePacing(log: logPacing) }
+        s.lowFPS = lastLowFPS
         s.footprintMB = Self.footprintMB()
         s.availableMB = Double(os_proc_available_memory()) / 1_048_576
         s.gpuMB = Double(device?.currentAllocatedSize ?? 0) / 1_048_576
@@ -201,7 +205,7 @@ final class Telemetry {
                 s.drainPerHour = (start.level - level) * 100 / (now.timeIntervalSince(start.time) / 3600)
             }
         }
-        if Self.detailWanted {
+        if detailWanted {
             if !gpuMeterOn { madeira_gpu_meter_enable(1); gpuMeterOn = true; lastGPUBusy = madeira_gpu_meter_busy_seconds(); lastGPUBuffers = madeira_gpu_meter_cmdbufs() }
             else {
                 let busy = madeira_gpu_meter_busy_seconds(), buffers = madeira_gpu_meter_cmdbufs()
@@ -212,7 +216,7 @@ final class Telemetry {
                 }
                 lastGPUBusy = busy; lastGPUBuffers = buffers
             }
-            s.topThreadPercent = Self.busiestThread()
+            s.topThreadPercent = cpu.busiest
             s.engine = EngineStats.read(from: LogStore.shared.logFileURL)
         } else { gpuMeterOn = false }
         if PresentTimer.shared.isRunning {
@@ -249,6 +253,25 @@ final class Telemetry {
         if ticks % 60 == 0 { LogStore.shared.log(memorySummaryText()) }
         if ticks % 15 == 0 { LogStore.shared.log("[telemetry] " + s.compact + String(format: " | free %.0f MB | gpu %.0f MB | %@", s.availableMB, s.gpuMB, s.mode)) }
         onSample?(s)
+    }
+
+    private func measureFramePacing(log: Bool) {
+        let count = Int(frameIntervals.withUnsafeMutableBufferPointer { buffer in
+            madeira_frame_times_us(buffer.baseAddress, Int32(buffer.count), 30_000, nil)
+        })
+        guard count >= 100 else { lastLowFPS = 0; return }
+        let ordered = frameIntervals.prefix(count).sorted()
+        let slowest = ordered.suffix((count + 99) / 100)
+        let slowUs = Double(slowest.reduce(UInt64(0)) { $0 + UInt64($1) }) / Double(slowest.count)
+        lastLowFPS = slowUs > 0 ? 1_000_000 / slowUs : 0
+        if log {
+            let totalUs = ordered.reduce(UInt64(0)) { $0 + UInt64($1) }
+            let meanUs = Double(totalUs) / Double(count)
+            guard meanUs > 0 else { return }
+            let p95 = Double(ordered[(count * 95 + 99) / 100 - 1]) / 1000
+            LogStore.shared.log(String(format: "[frame-pacing] last visible layer: %d intervals | %.2f fps | mean %.2f ms | p95 %.2f ms | 1%% low %.2f fps",
+                                       count, 1_000_000 / meanUs, meanUs / 1000, p95, lastLowFPS))
+        }
     }
 
     /// Tells the person, on screen, what is about to go wrong: the swap file nearly full, or the device nearly out of memory. Until 0.50.285 this was only a log line and
@@ -311,39 +334,27 @@ final class Telemetry {
         return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
     }
 
-    private static func cpu() -> (percent: Double, threads: Int) {
+    private static func cpu() -> (percent: Double, threads: Int, busiest: Double?) {
         var list: thread_act_array_t?
         var count: mach_msg_type_number_t = 0
-        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return (0, 0) }
-        var total = 0.0
-        for index in 0..<Int(count) {
-            var info = thread_basic_info()
-            var size = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
-            let kr = withUnsafeMutablePointer(to: &info) {
-                $0.withMemoryRebound(to: integer_t.self, capacity: Int(size)) { thread_info(list[index], thread_flavor_t(THREAD_BASIC_INFO), $0, &size) }
-            }
-            if kr == KERN_SUCCESS, info.flags & TH_FLAGS_IDLE == 0 { total += Double(info.cpu_usage) / Double(TH_USAGE_SCALE) * 100 }
-        }
-        vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)), vm_size_t(Int(count) * MemoryLayout<thread_t>.stride))
-        return (total, Int(count))
-    }
-
-    /// The busiest thread's share of one core (100 = one full core), from the threads' own usage figures.
-    private static func busiestThread() -> Double? {
-        var list: thread_act_array_t?
-        var count: mach_msg_type_number_t = 0
-        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return nil }
+        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return (0, 0, nil) }
         defer { vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)), vm_size_t(Int(count) * MemoryLayout<thread_t>.stride)) }
-        var top = 0.0
+        var total = 0.0, top = 0.0
         for index in 0..<Int(count) {
+            let thread = list[index]
+            defer { mach_port_deallocate(mach_task_self_, thread) }
             var info = thread_basic_info()
             var size = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
             let kr = withUnsafeMutablePointer(to: &info) {
-                $0.withMemoryRebound(to: integer_t.self, capacity: Int(size)) { thread_info(list[index], thread_flavor_t(THREAD_BASIC_INFO), $0, &size) }
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(size)) { thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &size) }
             }
-            if kr == KERN_SUCCESS, info.flags & TH_FLAGS_IDLE == 0 { top = max(top, Double(info.cpu_usage) / Double(TH_USAGE_SCALE) * 100) }
+            if kr == KERN_SUCCESS, info.flags & TH_FLAGS_IDLE == 0 {
+                let percent = Double(info.cpu_usage) / Double(TH_USAGE_SCALE) * 100
+                total += percent
+                top = max(top, percent)
+            }
         }
-        return top
+        return (total, Int(count), top)
     }
 
     // MARK: CSV

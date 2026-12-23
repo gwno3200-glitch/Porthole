@@ -184,7 +184,7 @@ final class PerfOverlayModel: ObservableObject {
             case .fps:
                 out.append(Row(metric: metric, label: "FPS", value: String(format: "%.0f", s.fps), tint: s.fps > 0 && s.fps < 25 ? Theme.bad : (s.fps < 45 && s.fps > 0 ? Theme.warn : nil)))
             case .lowFPS:
-                out.append(Row(metric: metric, label: "Low", value: String(format: "%.0f", s.lowFPS), tint: nil))
+                out.append(Row(metric: metric, label: "Low", value: s.lowFPS > 0 ? String(format: "%.0f", s.lowFPS) : "–", tint: nil))
             case .frameTime:
                 out.append(Row(metric: metric, label: "Frame", value: String(format: "%.1f ms", s.frameMs), tint: nil))
             case .inputLag:

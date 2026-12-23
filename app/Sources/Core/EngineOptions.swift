@@ -71,7 +71,7 @@ enum EngineOptions {
                          info: "The scheduling class game threads drop to while Eco mode is on. Background saves the most battery and heat and slows the game the most.",
                          choices: [("", "Default (utility)"), ("background", "Background"), ("initiated", "User initiated")]),
             EngineOption(key: "env.MADEIRA_PROBES", title: "CPU diagnostics", symbol: "waveform.path.ecg",
-                         info: "CPU counters stay on by default. Detailed profiling periodically pauses game threads to sample them and can add stutter. Applies to the next start.",
+                         info: "CPU counters stay on by default. Detailed profiling samples game threads and periodically dumps desktop window trees and stacks. It can add stutter. Applies to the next start.",
                          choices: [("", "Default (counters only)"), ("1", "Detailed profiling"), ("0", "Off")]),
         ]),
         EngineOptionGroup(title: "Memory", options: [

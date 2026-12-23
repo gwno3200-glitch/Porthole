@@ -30,6 +30,7 @@ uint64_t madeira_get_present_count(void);
 uint64_t madeira_frame_count(void);
 // The same without the pictures of hidden windows (the launcher's hidden Chromium layer presents 10 times a second all game long): what the input-lag meter waits for (Winios/Winios.m)
 uint64_t madeira_shown_frame_count(void);
+int madeira_frame_times_us(uint32_t *out, int max, uint32_t window_ms, uint32_t *since_last_us);
 void madeira_capture_request(int frames);
 // GPU busy time for the performance overlay (winemetal_unix.c): while enabled, each committed command buffer adds its GPU time on completion.
 void madeira_gpu_meter_enable(int on);

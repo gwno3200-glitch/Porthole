@@ -25,6 +25,7 @@
 #import <Metal/Metal.h>
 #include "WiniosCursor.h"
 #import <os/log.h>
+#import <os/lock.h>
 #include <stdarg.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -222,6 +223,7 @@ static void winios_bg_observe(void) {
  * again. Not while the app is in the background, and a watcher that was itself
  * stopped (a task suspension, see GAP) starts the wait over. Logging only. */
 extern void ios_dump_all_thread_stacks(void);
+
 static _Atomic double wms_queued;        /* mono time the pending heartbeat was queued; 0 = none pending */
 static _Atomic int wms_reported;         /* this stall was reported: the main block says when it ran */
 static double wms_next_report;           /* watcher thread only, from here down */
@@ -846,9 +848,24 @@ extern void winios_drv_post_mouse(int x, int y, unsigned int flags, unsigned int
 extern void winios_drv_post_key(unsigned short vk, unsigned int flags);
 extern void winios_drv_post_text(unsigned int scalar, unsigned short vk, int shift);
 extern void winios_dump_window_tree(void);
-extern void ios_dump_all_thread_stacks(void);
+static _Atomic int g_desktop_diagnostics;
+static _Atomic double g_next_tree_dump;
+static dispatch_source_t g_stack_timer;   /* main queue only */
 extern int winios_drv_size_game_window(void *hwnd, int width, int height);
 extern void winios_screen_size(int *w, int *h);
+
+void winios_set_desktop_diagnostics(int enabled) {
+    atomic_store(&g_next_tree_dump, 0);
+    atomic_store(&g_desktop_diagnostics, enabled);
+    if (!enabled) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!atomic_load(&g_desktop_diagnostics) && g_stack_timer) {
+                dispatch_source_cancel(g_stack_timer);
+                g_stack_timer = nil;
+            }
+        });
+    }
+}
 
 /* MADEIRA_DIRECT_WINDOW_SIZE=1: keep an opted-in presenting window's client
  * at the selected resolution, including an engine resize after startup.
@@ -1043,15 +1060,11 @@ BOOL winios_pProcessEvents(DWORD mask) {
     }
     /* Desktop debugging: dump the full window tree every ~5s. Runs on
      * this wine thread (valid TEB — the dump walks win32u internals). */
-    static int desk = -1;
-    if (desk < 0) desk = ({ const char *d = getenv("MADEIRA_DESKTOP"); d && *d == '1'; });
-    if (desk) {
-        static double next_tree_dump;
+    if (atomic_load_explicit(&g_desktop_diagnostics, memory_order_relaxed)) {
         double now = CACurrentMediaTime();
-        if (now >= next_tree_dump) {
-            next_tree_dump = now + 5.0;
+        double next = atomic_load_explicit(&g_next_tree_dump, memory_order_relaxed);
+        if (now >= next && atomic_compare_exchange_strong(&g_next_tree_dump, &next, now + 5.0))
             winios_dump_window_tree();
-        }
     }
     return winios_drain_input();
 }
@@ -1328,9 +1341,14 @@ static BOOL winios_covers_desktop(CGRect px) {
 
 static void winios_forget_cursor_layer(void);   /* cursor section, below */
 static void winios_game_cursor_refresh(void);   /* cursor section, below */
+static void winios_frame_times_reset(void);
 
 /* main thread only. Removes the compositor view and every window layer. */
 static void winios_drop_compositor(const char *why) {
+    if (g_stack_timer) {
+        dispatch_source_cancel(g_stack_timer);
+        g_stack_timer = nil;
+    }
     g_game_input_key = nil;
     if (!g_compositor_view) return;
     winios_forget_cursor_layer();
@@ -1393,6 +1411,7 @@ void winios_session_reset(void) {
     atomic_store(&g_size_game_hwnd, 0);
     atomic_store(&g_close_desktop, 0);
     winios_swapchain_hwnds_reset();   /* [swap-win]: HWND values of the last session mean nothing now */
+    winios_frame_times_reset();
     dispatch_async(dispatch_get_main_queue(), ^{
         g_game_input_key = nil;
         [g_game_metal removeAllObjects];
@@ -1477,17 +1496,17 @@ static void winios_ensure_compositor(void) {
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) { winios_layout_compositor(); }];
     }
-    /* Wedged-thread triage: sample every thread's stack every 20s from
-     * an app-side timer — keeps firing even when all wine threads are
-     * stuck (unlike the tree dump, which rides wine's event drain). */
-    static dispatch_source_t stack_timer;
-    if (!stack_timer) {
-        stack_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                          dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-        dispatch_source_set_timer(stack_timer, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
+    /* Detailed profiling can sample a wedged desktop even if Wine's event
+     * drain stops. The stall-triggered watchdog above stays on in every mode. */
+    if (atomic_load(&g_desktop_diagnostics) && !g_stack_timer) {
+        g_stack_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                               dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(g_stack_timer, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
                                   20 * NSEC_PER_SEC, NSEC_PER_SEC);
-        dispatch_source_set_event_handler(stack_timer, ^{ ios_dump_all_thread_stacks(); });
-        dispatch_resume(stack_timer);
+        dispatch_source_set_event_handler(g_stack_timer, ^{
+            if (atomic_load(&g_desktop_diagnostics)) ios_dump_all_thread_stacks();
+        });
+        dispatch_resume(g_stack_timer);
     }
 }
 
@@ -1724,25 +1743,36 @@ uint64_t madeira_shown_frame_count(void) {
  * the layer that presented last (another window's presents between them would
  * halve them). MADEIRA_FRAME_TIMES=0: no marks, the graph and 1% cells stay empty. */
 #define MADEIRA_FRAME_RING 2048
-static struct { _Atomic(uintptr_t) key; _Atomic unsigned long long ns; } g_frame_ring[MADEIRA_FRAME_RING];
-static _Atomic unsigned long long g_frame_claim, g_frame_head;
+static struct { uintptr_t key; unsigned long long ns; } g_frame_ring[MADEIRA_FRAME_RING];
+static unsigned long long g_frame_head;
+static os_unfair_lock g_frame_lock = OS_UNFAIR_LOCK_INIT;
+static void winios_frame_times_reset(void) {
+    os_unfair_lock_lock(&g_frame_lock);
+    g_frame_head = 0;
+    os_unfair_lock_unlock(&g_frame_lock);
+}
 void madeira_frame_mark(const void *layer) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("MADEIRA_FRAME_TIMES"); on = !(e && e[0] == '0'); }   /* 0: no frame-time marks; the overlay's graph and 1% cells stay empty */
+    static BOOL on;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *e = getenv("MADEIRA_FRAME_TIMES");
+        on = !(e && e[0] == '0');
+    });
     if (!on || !layer) return;
     id l = (__bridge id)layer;
     if ([l isKindOfClass:[MadeiraWindowMetalLayer class]] && [(MadeiraWindowMetalLayer *)l madeiraWindowHidden]) return;
-    unsigned long long i = atomic_fetch_add_explicit(&g_frame_claim, 1, memory_order_relaxed);
-    unsigned slot = (unsigned)(i % MADEIRA_FRAME_RING);
-    atomic_store_explicit(&g_frame_ring[slot].key, (uintptr_t)layer, memory_order_relaxed);
-    atomic_store_explicit(&g_frame_ring[slot].ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), memory_order_relaxed);
-    atomic_store_explicit(&g_frame_head, i + 1, memory_order_release);
+    os_unfair_lock_lock(&g_frame_lock);
+    unsigned slot = (unsigned)(g_frame_head++ % MADEIRA_FRAME_RING);
+    g_frame_ring[slot].key = (uintptr_t)layer;
+    g_frame_ring[slot].ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_unlock(&g_frame_lock);
 }
 /* Up to `max` frame intervals in microseconds, oldest first, of the frames in
  * the last `window_ms`; *since_last_us is the time since the newest present
  * (a frame still being made). */
 int madeira_frame_times_us(uint32_t *out, int max, uint32_t window_ms, uint32_t *since_last_us) {
-    unsigned long long head = atomic_load_explicit(&g_frame_head, memory_order_acquire);
+    os_unfair_lock_lock(&g_frame_lock);
+    unsigned long long head = g_frame_head;
     unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), window = (unsigned long long)window_ms * 1000000ULL;
     unsigned long long depth = head < MADEIRA_FRAME_RING - 1 ? head : MADEIRA_FRAME_RING - 1, prev = 0;
     uintptr_t key = 0;
@@ -1750,18 +1780,19 @@ int madeira_frame_times_us(uint32_t *out, int max, uint32_t window_ms, uint32_t 
     if (since_last_us) *since_last_us = 0;
     for (unsigned long long back = 1; back <= depth && n < max; back++) {
         unsigned slot = (unsigned)((head - back) % MADEIRA_FRAME_RING);
-        uintptr_t k = atomic_load_explicit(&g_frame_ring[slot].key, memory_order_relaxed);
-        unsigned long long t = atomic_load_explicit(&g_frame_ring[slot].ns, memory_order_relaxed);
+        uintptr_t k = g_frame_ring[slot].key;
+        unsigned long long t = g_frame_ring[slot].ns;
+        if (now - t > window) break;
         if (!key) {
             key = k; prev = t;
             if (since_last_us) *since_last_us = now > t ? (uint32_t)MIN((now - t) / 1000, UINT32_MAX) : 0;
             continue;
         }
         if (k != key) continue;
-        if (!t || t > prev || now - t > window) break;   /* overwritten, or older than the window */
         out[n++] = (uint32_t)MIN((prev - t) / 1000, UINT32_MAX);
         prev = t;
     }
+    os_unfair_lock_unlock(&g_frame_lock);
     for (int a = 0, b = n - 1; a < b; a++, b--) { uint32_t s = out[a]; out[a] = out[b]; out[b] = s; }
     return n;
 }

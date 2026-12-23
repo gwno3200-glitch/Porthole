@@ -16,6 +16,7 @@ final class LogTail {
     private var displayPaused = false
     /// Poll ticks since the last read while the display is paused.
     private var pausedTicks = 0
+    private static let poolMarkers = ["JIT pool: RX=", "[jit-pool] ", "no hole fits a "].map { Data($0.utf8) }
 
     func setDisplayPaused(_ paused: Bool) {
         queue.async { [weak self] in
@@ -133,7 +134,9 @@ final class LogTail {
         var lineStart = lineBuffer.startIndex
         var scanStart = lineStart + scannedBytes
         while let newline = lineBuffer[scanStart...].firstIndex(of: 0x0A) {
-            if let line = String(data: lineBuffer[lineStart..<newline], encoding: .utf8),
+            let bounds = lineStart..<newline
+            if (!displayPaused || Self.poolMarkers.contains { lineBuffer.range(of: $0, in: bounds) != nil }),
+               let line = String(data: lineBuffer[bounds], encoding: .utf8),
                !line.isEmpty {
                 onLine(line)
             }
