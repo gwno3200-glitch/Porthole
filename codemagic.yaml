@@ -1,0 +1,44 @@
+workflows:
+  porthole-sidestore:
+    name: Porthole SideStore IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: '27.1'
+    scripts:
+      - name: Build and audit the SideStore IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          build_root="$CM_BUILD_DIR/build/codemagic"
+          source="$build_root/source"
+          mkdir -p "$source"
+          git archive HEAD | tar -x -C "$source"
+          cd "$source"
+
+          engine_id=$(awk -F ' = ' '/^PORTHOLE_ENGINE_ID = / {print $2}' app/Config/Engine.xcconfig)
+          read -r engine_sha engine_archive < docs/ENGINE_PACK.sha256
+          test "$engine_archive" = "engine-pack-$engine_id.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/tylerkaska112/PortHole/releases/download/engine-$engine_id/$engine_archive" \
+            --output "$build_root/$engine_archive"
+          printf '%s  %s\n' "$engine_sha" "$build_root/$engine_archive" | shasum -a 256 -c -
+          tar -xzf "$build_root/$engine_archive" -C app RuntimeStage DaveStage
+          tar -xzf "$build_root/$engine_archive" -C "$build_root" engine-headers
+          mkdir -p vendor/Madeira
+          cp -R "$build_root/engine-headers/." vendor/Madeira/
+          python3 tools/prepare_stikjit.py
+
+          command -v xcodegen >/dev/null || brew install xcodegen
+          (cd app && xcodegen generate)
+          xcodebuild -project app/Porthole.xcodeproj -scheme Porthole -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$build_root/DD" CODE_SIGNING_ALLOWED=NO build
+
+          version=$(awk '/^ *MARKETING_VERSION: / {print $2; exit}' app/project.yml)
+          build=$(awk '/^ *CURRENT_PROJECT_VERSION: / {print $2; exit}' app/project.yml)
+          mkdir -p "$build_root/out"
+          result="$build_root/out/Porthole-$version-$build-sidestore.ipa"
+          tools/package_app.sh "$build_root/DD/Build/Products/Release-iphoneos/Porthole.app" "$result" --sidestore
+          tools/audit_ipa.sh "$result"
+    artifacts:
+      - build/codemagic/out/*-sidestore.ipa
