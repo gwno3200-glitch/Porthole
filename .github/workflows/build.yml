@@ -1,8 +1,8 @@
 # Builds an unsigned Porthole IPA and attaches it to the run. Manual runs also attach an ad hoc IPA with the requested entitlements for re-signing.
 #
 # The engine (Wine, FEX, DXMT, the Discord libraries) is not built here: it is one prebuilt file, the "engine pack", published once on a release of the
-# upstream repository and pinned by its SHA-256 in docs/ENGINE_PACK.sha256 (see docs/ENGINE_PACK.md). It is downloaded once and cached, so a build only compiles
-# the app itself. If a pull request changes the engine (app/Config/Engine.xcconfig), this workflow stops with a clear message: the maintainer makes a new pack.
+# upstream repository and pinned by its SHA-256 in docs/ENGINE_PACK.sha256 (see docs/ENGINE_PACK.md). The workflow stages the pinned media modules
+# over the base pack before building the app.
 name: Build
 on:
   pull_request:
@@ -45,7 +45,10 @@ jobs:
       - name: Which engine pack
         id: pack
         run: |
-          id="$(sed -n 's/^PORTHOLE_ENGINE_ID *= *//p' app/Config/Engine.xcconfig | tr -d '[:space:]')"
+          id="$(sed -n 's/^PORTHOLE_ENGINE_PACK_ID *= *//p' app/Config/Engine.xcconfig | tr -d '[:space:]')"
+          if [ -z "$id" ]; then
+            id="$(sed -n 's/^PORTHOLE_ENGINE_ID *= *//p' app/Config/Engine.xcconfig | tr -d '[:space:]')"
+          fi
           read -r sha name < docs/ENGINE_PACK.sha256
           [ "$name" = "engine-pack-$id.tar.gz" ] || { echo "::error::docs/ENGINE_PACK.sha256 is for '$name' but this source's engine is $id. A new engine needs a new pack: ask the maintainer (docs/ENGINE_PACK.md)."; exit 1; }
           echo "id=$id" >> "$GITHUB_OUTPUT"; echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -73,6 +76,7 @@ jobs:
           mkdir -p vendor/Madeira
           tmp="$(mktemp -d)"; tar -xzf "engine-pack/${{ steps.pack.outputs.name }}" -C "$tmp" engine-headers
           cp -R "$tmp/engine-headers/." vendor/Madeira/
+          tools/stage_media_overlay.sh app/RuntimeStage/Resources/arm64ec-windows
 
       - name: StikJIT (cached; the script checks its digest)
         uses: actions/cache@v4

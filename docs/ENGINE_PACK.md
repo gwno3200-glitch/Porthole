@@ -22,6 +22,8 @@ that identifies the builder: the maker scrubs the build machine's paths and refu
 * `docs/ENGINE_PACK.sha256` pins its SHA-256. The workflow checks the download against it, so a changed file is refused. The download is cached by that hash.
 * A pull request that does not touch the engine (almost all of them) just works. One that changes the engine id needs a new pack: the workflow stops and says so.
 
+For builds with a staged PE overlay, `PORTHOLE_ENGINE_PACK_ID` names the unchanged base pack and `PORTHOLE_ENGINE_ID` identifies the effective engine. After extracting the base, run `tools/stage_media_overlay.sh app/RuntimeStage/Resources/arm64ec-windows`. The script verifies the stock and rebuilt media modules against their separate SHA-256 manifests. The app still links the base pack's native libraries.
+
 ## Making a new pack (maintainer)
 
 ```bash

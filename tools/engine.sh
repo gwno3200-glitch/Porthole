@@ -23,6 +23,7 @@ digest() {
 }
 get() { sed -n -E "s/^$1[[:space:]]*=[[:space:]]*([^[:space:]/]+).*/\1/p" "$CONF" | head -1; }
 write() { # madeira revision digest
+  pack_id="${PORTHOLE_BASE_ENGINE_PACK:-$(get PORTHOLE_ENGINE_PACK_ID)}"
   cat > "$CONF" <<CONF_EOF
 // The game engine this source builds (see tools/engine.sh). Compatibility badges belong to an engine, not to an app version.
 // Do not edit by hand: run  tools/engine.sh bump  after a change that affects how games run (a new Madeira pin, a patch, the runtime glue).
@@ -32,6 +33,9 @@ PORTHOLE_ENGINE_ID = $1-r$2
 // The inputs this engine was recorded from; tools/engine.sh check compares against them.
 PORTHOLE_ENGINE_INPUTS = $3
 CONF_EOF
+  if [ -n "$pack_id" ]; then
+    printf '\n// SHA-256 pinned base pack, before applying the PE overlays.\nPORTHOLE_ENGINE_PACK_ID = %s\n' "$pack_id" >> "$CONF"
+  fi
 }
 
 recorded_madeira=$(get PORTHOLE_ENGINE_MADEIRA); recorded_rev=$(get PORTHOLE_ENGINE_REVISION); recorded_inputs=$(get PORTHOLE_ENGINE_INPUTS)
