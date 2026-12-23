@@ -14,7 +14,7 @@ on:
         description: Apple-silicon runner for the app build
         type: choice
         default: xcode-27
-        options: [xcode-27, macos-26]
+        options: [xcode-27, macos-26, macos-15]
 permissions:
   contents: read
 concurrency:
@@ -29,6 +29,18 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select iOS SDK
+        env:
+          BUILD_RUNNER: ${{ inputs.runner || 'xcode-27' }}
+        run: |
+          if [ "$BUILD_RUNNER" = macos-15 ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+            test -d "$DEVELOPER_DIR"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Which engine pack
         id: pack
