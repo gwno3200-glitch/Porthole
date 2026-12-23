@@ -14,7 +14,7 @@ on:
         description: Standard GitHub-hosted runner for the iOS app build
         type: choice
         default: xcode-27
-        options: [xcode-27, macos-26, macos-15, macos-15-intel]
+        options: [xcode-27, macos-26, macos-15, macos-15-intel, macos-26-intel]
 permissions:
   contents: read
 concurrency:
@@ -89,9 +89,8 @@ jobs:
 
       - name: Build
         run: |
-          set -o pipefail
-          xcodebuild build -project app/Porthole.xcodeproj -scheme Porthole -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath build/DD CODE_SIGNING_ALLOWED=NO | tail -n 30
+          xcodebuild -quiet build -project app/Porthole.xcodeproj -scheme Porthole -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/DD CODE_SIGNING_ALLOWED=NO
 
       - name: Package and audit
         run: |
