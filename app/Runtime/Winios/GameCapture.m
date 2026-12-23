@@ -63,7 +63,10 @@ void porthole_game_note_drawable(CAMetalLayer *layer, BOOL hidden) {
         if (!g_layers) g_layers = [NSHashTable weakObjectsHashTable];
         [g_layers addObject:layer];
     }
-    atomic_store_explicit(&g_winner, gc_pick_winner_locked(now, NULL, NULL), memory_order_relaxed);
+    // Keep the dimensions ready for a new stream. Only an active stream
+    // needs a winner on every drawable.
+    if (atomic_load_explicit(&g_active, memory_order_relaxed))
+        atomic_store_explicit(&g_winner, gc_pick_winner_locked(now, NULL, NULL), memory_order_relaxed);
     os_unfair_lock_unlock(&g_lock);
 }
 
@@ -99,7 +102,10 @@ int porthole_game_capture_start(int width, int height, int fps, PortholeGameFram
     g_device = device; g_queue = [device newCommandQueue]; g_pool = pool; g_cache = cache;
     g_block = [block copy]; g_outW = width; g_outH = height; g_fps = fps > 0 ? fps : 30;
     g_lastCopyNs = 0; atomic_store(&g_inflight, 0); atomic_store(&g_number, 0);
+    os_unfair_lock_lock(&g_lock);
+    atomic_store_explicit(&g_winner, gc_pick_winner_locked(gc_now(), NULL, NULL), memory_order_relaxed);
     atomic_store(&g_active, 1);
+    os_unfair_lock_unlock(&g_lock);
     return 0;
 }
 

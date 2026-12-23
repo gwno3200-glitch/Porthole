@@ -1707,8 +1707,9 @@ uint64_t madeira_shown_frame_count(void) {
                     (double)self.contentsScale, hud ? hud.UTF8String : "default");
         }
     }
-    unsigned long long interval = winios_hidden_present_interval_ns();
-    if (interval && __atomic_load_n(&_windowHidden, __ATOMIC_RELAXED)) {
+    BOOL hiddenBefore = __atomic_load_n(&_windowHidden, __ATOMIC_RELAXED);
+    unsigned long long interval = hiddenBefore ? winios_hidden_present_interval_ns() : 0;
+    if (interval) {
         unsigned long long now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         unsigned long long last = __atomic_load_n(&_lastDrawableNs, __ATOMIC_RELAXED);
         if (last && now - last < interval) {
@@ -1723,11 +1724,12 @@ uint64_t madeira_shown_frame_count(void) {
         __atomic_store_n(&_lastDrawableNs, now, __ATOMIC_RELAXED);
     }
     id<CAMetalDrawable> drawable = [super nextDrawable];
-    if (drawable && __atomic_load_n(&_windowHidden, __ATOMIC_RELAXED))
-        atomic_fetch_add_explicit(&g_hidden_layer_frames, 1, memory_order_relaxed);   /* madeira_shown_frame_count */
     if (drawable) {
+        BOOL hidden = __atomic_load_n(&_windowHidden, __ATOMIC_RELAXED);
+        if (hidden)
+            atomic_fetch_add_explicit(&g_hidden_layer_frames, 1, memory_order_relaxed);   /* madeira_shown_frame_count */
         /* Discord Go Live (GameCapture.m): note which window is drawing; while a capture runs, copy the game window's picture once it is presented. */
-        porthole_game_note_drawable(self, __atomic_load_n(&_windowHidden, __ATOMIC_RELAXED) != 0);
+        porthole_game_note_drawable(self, hidden);
         if (porthole_game_capture_wants(self))
             [drawable addPresentedHandler:^(id<MTLDrawable> presented) { porthole_game_capture_presented((id<CAMetalDrawable>)presented); }];
     }

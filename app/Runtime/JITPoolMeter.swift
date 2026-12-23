@@ -34,12 +34,31 @@ enum JITPoolMeter {
 
     private static let lock = NSLock()
     private static var state = State()
+    private static let sizeMarker: StaticString = "JIT pool: RX="
+    private static let poolMarker: StaticString = "[jit-pool] "
+    private static let shrinkMarker: StaticString = "no hole fits a "
 
     static func reset() { lock.lock(); state = State(); lock.unlock() }
 
     static var current: State { lock.lock(); defer { lock.unlock() }; return state }
 
-    /// Cheap for lines that are not the pool's: one `contains` each.
+    /// The hidden log only decodes UTF-8 lines that could update the meter.
+    static func acceptsLogBytes(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        guard let base = bytes.baseAddress, bytes.count >= poolMarker.utf8CodeUnitCount else { return false }
+        for index in 0...(bytes.count - poolMarker.utf8CodeUnitCount) {
+            let marker: StaticString
+            switch (bytes[index], bytes[index + 1]) {
+            case (UInt8(ascii: "["), UInt8(ascii: "j")): marker = poolMarker
+            case (UInt8(ascii: "J"), UInt8(ascii: "I")): marker = sizeMarker
+            case (UInt8(ascii: "n"), UInt8(ascii: "o")): marker = shrinkMarker
+            default: continue
+            }
+            let length = marker.utf8CodeUnitCount
+            if length <= bytes.count - index, memcmp(base + index, marker.utf8Start, length) == 0 { return true }
+        }
+        return false
+    }
+
     static func note(_ line: String) {
         guard line.contains("JIT pool: RX=") || line.contains("[jit-pool] ") || line.contains("no hole fits a ") else { return }
         lock.lock(); defer { lock.unlock() }
