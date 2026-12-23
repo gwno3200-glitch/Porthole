@@ -313,7 +313,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: reader.exe sharedassets1.resource [--basic|--dxgi|--get-transform|--unity]\n");
         return 2;
     }
-    dxgi = argc == 3 && !strcmp(argv[2], "--dxgi");
     if (!check("CoInitializeEx", CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 2;
     if (!check("MFStartup", MFStartup(MF_VERSION, MFSTARTUP_FULL)))
     {
