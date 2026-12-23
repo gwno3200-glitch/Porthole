@@ -9,8 +9,8 @@ mkdir -p "$out"
 ffmpeg -hide_banner -loglevel error -y \
     -f lavfi -i testsrc2=size=1920x1080:rate=60 \
     -f lavfi -i sine=frequency=440:sample_rate=48000 \
-    -t 2 -pix_fmt yuv420p -c:v libx264 -preset ultrafast \
-    -c:a aac -ac 2 -movflags +faststart "$out/clip.mp4"
+    -t 6 -pix_fmt yuv420p -c:v libx264 -preset veryfast -b:v 1800k -g 60 \
+    -c:a aac -b:a 320k -ac 2 -movflags +faststart "$out/clip.mp4"
 python3 - "$out" <<'PY'
 from pathlib import Path
 import sys

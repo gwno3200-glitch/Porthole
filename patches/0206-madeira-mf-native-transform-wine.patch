@@ -1,0 +1,560 @@
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -993,6 +993,7 @@
+ 	wine/list.h \
+ 	wine/madeira_fastsync.h \
+ 	wine/mfinternal.idl \
++	wine/mf_native_video.h \
+ 	wine/mmsystem16.h \
+ 	wine/mscvpdb.h \
+ 	wine/mssign.h \
+diff --git a/include/wine/mf_native_video.h b/include/wine/mf_native_video.h
+new file mode 100644
+--- /dev/null
++++ b/include/wine/mf_native_video.h
+@@ -0,0 +1,11 @@
++/* Private presentation attribute shared by WineGStreamer and the Source Reader.
++ * Copyright 2026 The Porthole authors
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#ifndef __WINE_MF_NATIVE_VIDEO_H
++#define __WINE_MF_NATIVE_VIDEO_H
++
++static const GUID wine_mf_pd_decoded_video = {0xfd946183,0x9386,0x47c4,{0x8d,0x17,0xdf,0x01,0xe3,0xda,0x38,0xe2}};
++
++#endif
+--- a/dlls/winegstreamer/media_source.c
++++ b/dlls/winegstreamer/media_source.c
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include "gst_private.h"
++#include "wine/mf_native_video.h"
+ 
+ #include "mfapi.h"
+ #include "mferror.h"
+@@ -1185,7 +1186,7 @@
+         }
+     }
+     else
+-        FIXME("Unsupported service %s.\n", debugstr_guid(service));
++        FIXME("Unsupported service %s iid %s, hr %#lx.\n", debugstr_guid(service), debugstr_guid(riid), E_NOINTERFACE);
+ 
+     if (*obj)
+         IUnknown_AddRef((IUnknown *)*obj);
+@@ -1452,6 +1453,8 @@
+         hr = MF_E_SHUTDOWN;
+     else if (SUCCEEDED(hr = MFCreatePresentationDescriptor(source->stream_count, source->descriptors, descriptor)))
+     {
++        if (FAILED(hr = IMFPresentationDescriptor_SetUINT32(*descriptor, &wine_mf_pd_decoded_video, TRUE)))
++            WARN("Failed to mark native decoded streams, hr %#lx.\n", hr);
+         if (FAILED(hr = IMFPresentationDescriptor_SetUINT64(*descriptor, &MF_PD_DURATION, source->duration)))
+             WARN("Failed to set presentation descriptor MF_PD_DURATION, hr %#lx\n", hr);
+ 
+--- a/dlls/mfreadwrite/Makefile.in
++++ b/dlls/mfreadwrite/Makefile.in
+@@ -7,5 +7,6 @@
+ 
+ SOURCES = \
+ 	mf_classes.idl \
++	native_video.c \
+ 	reader.c \
+ 	writer.c
+--- a/dlls/mfreadwrite/mf_private.h
++++ b/dlls/mfreadwrite/mf_private.h
+@@ -23,6 +23,7 @@
+ extern HRESULT create_sink_writer_from_sink(IMFMediaSink *sink, IMFAttributes *attributes,
+         REFIID riid, void **out);
+ extern HRESULT update_media_type(IMFMediaType *dst_type, IMFMediaType *src_type, BOOL advanced);
++extern HRESULT create_native_video_transform(IMFMediaType *type, IMFTransform **out);
+ 
+ static inline BOOL mf_array_reserve(void **elements, size_t *capacity, size_t count, size_t size)
+ {
+diff --git a/dlls/mfreadwrite/native_video.c b/dlls/mfreadwrite/native_video.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/mfreadwrite/native_video.c
+@@ -0,0 +1,344 @@
++/* Pass already decoded video through a real, zero-copy Source Reader MFT.
++ * Copyright 2026 The Porthole authors
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include <stdarg.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "mfapi.h"
++#include "mfidl.h"
++#include "mfreadwrite.h"
++#include "wine/debug.h"
++#include "mf_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
++
++struct native_video_transform
++{
++    IMFTransform IMFTransform_iface;
++    LONG refcount;
++    CRITICAL_SECTION cs;
++    IMFMediaType *type;
++    IMFAttributes *attributes;
++    IMFSample *pending;
++    BOOL input_set, output_set;
++};
++
++static struct native_video_transform *impl_from_IMFTransform(IMFTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct native_video_transform, IMFTransform_iface);
++}
++
++static HRESULT WINAPI native_video_QueryInterface(IMFTransform *iface, REFIID iid, void **out)
++{
++    *out = NULL;
++    if (!IsEqualIID(iid, &IID_IMFTransform) && !IsEqualIID(iid, &IID_IUnknown)) return E_NOINTERFACE;
++    IMFTransform_AddRef(iface);
++    *out = iface;
++    return S_OK;
++}
++
++static ULONG WINAPI native_video_AddRef(IMFTransform *iface)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    return InterlockedIncrement(&transform->refcount);
++}
++
++static ULONG WINAPI native_video_Release(IMFTransform *iface)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    ULONG ref = InterlockedDecrement(&transform->refcount);
++
++    if (!ref)
++    {
++        if (transform->pending) IMFSample_Release(transform->pending);
++        if (transform->attributes) IMFAttributes_Release(transform->attributes);
++        if (transform->type) IMFMediaType_Release(transform->type);
++        DeleteCriticalSection(&transform->cs);
++        free(transform);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI native_video_GetStreamLimits(IMFTransform *iface, DWORD *imin, DWORD *imax,
++        DWORD *omin, DWORD *omax)
++{
++    *imin = *imax = *omin = *omax = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI native_video_GetStreamCount(IMFTransform *iface, DWORD *input, DWORD *output)
++{
++    *input = *output = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI native_video_GetStreamIDs(IMFTransform *iface, DWORD icount, DWORD *input,
++        DWORD ocount, DWORD *output)
++{
++    return E_NOTIMPL; /* Implicit stream ID zero. */
++}
++
++static HRESULT WINAPI native_video_GetInputStreamInfo(IMFTransform *iface, DWORD id, MFT_INPUT_STREAM_INFO *info)
++{
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    memset(info, 0, sizeof(*info));
++    info->dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES | MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER
++            | MFT_INPUT_STREAM_HOLDS_BUFFERS;
++    return S_OK;
++}
++
++static HRESULT WINAPI native_video_GetOutputStreamInfo(IMFTransform *iface, DWORD id, MFT_OUTPUT_STREAM_INFO *info)
++{
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    memset(info, 0, sizeof(*info));
++    info->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER
++            | MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
++    return S_OK;
++}
++
++static HRESULT WINAPI native_video_GetAttributes(IMFTransform *iface, IMFAttributes **attributes)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    IMFAttributes_AddRef((*attributes = transform->attributes));
++    TRACE("native video GetAttributes hr %#lx.\n", S_OK);
++    return S_OK;
++}
++
++static HRESULT WINAPI native_video_GetStreamAttributes(IMFTransform *iface, DWORD id, IMFAttributes **attributes)
++{
++    return id ? MF_E_INVALIDSTREAMNUMBER : E_NOTIMPL;
++}
++
++static HRESULT WINAPI native_video_DeleteInputStream(IMFTransform *iface, DWORD id)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI native_video_AddInputStreams(IMFTransform *iface, DWORD count, DWORD *ids)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT native_video_copy_type(IMFMediaType *source, IMFMediaType **out)
++{
++    IMFMediaType *type;
++    HRESULT hr;
++
++    if (FAILED(hr = MFCreateMediaType(&type))) return hr;
++    if (FAILED(hr = IMFMediaType_CopyAllItems(source, (IMFAttributes *)type))) IMFMediaType_Release(type);
++    else *out = type;
++    return hr;
++}
++
++static HRESULT WINAPI native_video_GetAvailableType(IMFTransform *iface, DWORD id, DWORD index, IMFMediaType **out)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    return index ? MF_E_NO_MORE_TYPES : native_video_copy_type(transform->type, out);
++}
++
++static HRESULT native_video_set_type(struct native_video_transform *transform, DWORD id, IMFMediaType *type,
++        DWORD flags, BOOL *is_set)
++{
++    const DWORD layout = MF_MEDIATYPE_EQUAL_MAJOR_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_DATA;
++    DWORD equal;
++    HRESULT hr = S_OK;
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    if (flags & ~MFT_SET_TYPE_TEST_ONLY) return E_INVALIDARG;
++    if (type && (FAILED(IMFMediaType_IsEqual(transform->type, type, &equal)) || (equal & layout) != layout))
++        return MF_E_INVALIDMEDIATYPE;
++    EnterCriticalSection(&transform->cs);
++    if (transform->pending) hr = MF_E_TRANSFORM_CANNOT_CHANGE_MEDIATYPE_WHILE_PROCESSING;
++    else if (!(flags & MFT_SET_TYPE_TEST_ONLY)) *is_set = !!type;
++    LeaveCriticalSection(&transform->cs);
++    return hr;
++}
++
++static HRESULT WINAPI native_video_SetInputType(IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    return native_video_set_type(transform, id, type, flags, &transform->input_set);
++}
++
++static HRESULT WINAPI native_video_SetOutputType(IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    return native_video_set_type(transform, id, type, flags, &transform->output_set);
++}
++
++static HRESULT native_video_get_type(struct native_video_transform *transform, DWORD id, const BOOL *is_set,
++        IMFMediaType **type)
++{
++    HRESULT hr;
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    EnterCriticalSection(&transform->cs);
++    hr = *is_set ? native_video_copy_type(transform->type, type) : MF_E_TRANSFORM_TYPE_NOT_SET;
++    LeaveCriticalSection(&transform->cs);
++    return hr;
++}
++
++static HRESULT WINAPI native_video_GetInputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **type)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    HRESULT hr = native_video_get_type(transform, id, &transform->input_set, type);
++    TRACE("native video GetInputCurrentType stream %lu hr %#lx.\n", id, hr);
++    return hr;
++}
++
++static HRESULT WINAPI native_video_GetOutputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **type)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    HRESULT hr = native_video_get_type(transform, id, &transform->output_set, type);
++    TRACE("native video GetOutputCurrentType stream %lu hr %#lx.\n", id, hr);
++    return hr;
++}
++
++static HRESULT WINAPI native_video_GetInputStatus(IMFTransform *iface, DWORD id, DWORD *flags)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    EnterCriticalSection(&transform->cs);
++    *flags = transform->input_set && transform->output_set && !transform->pending ? MFT_INPUT_STATUS_ACCEPT_DATA : 0;
++    LeaveCriticalSection(&transform->cs);
++    return S_OK;
++}
++
++static HRESULT WINAPI native_video_GetOutputStatus(IMFTransform *iface, DWORD *flags)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    EnterCriticalSection(&transform->cs);
++    *flags = transform->pending ? MFT_OUTPUT_STATUS_SAMPLE_READY : 0;
++    LeaveCriticalSection(&transform->cs);
++    return S_OK;
++}
++
++static HRESULT WINAPI native_video_SetOutputBounds(IMFTransform *iface, LONGLONG lower, LONGLONG upper)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI native_video_ProcessEvent(IMFTransform *iface, DWORD id, IMFMediaEvent *event)
++{
++    return id ? MF_E_INVALIDSTREAMNUMBER : E_NOTIMPL;
++}
++
++static HRESULT WINAPI native_video_ProcessMessage(IMFTransform *iface, MFT_MESSAGE_TYPE message, ULONG_PTR param)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    IMFSample *pending;
++
++    switch (message)
++    {
++        case MFT_MESSAGE_COMMAND_FLUSH:
++            EnterCriticalSection(&transform->cs);
++            pending = transform->pending;
++            transform->pending = NULL;
++            LeaveCriticalSection(&transform->cs);
++            if (pending) IMFSample_Release(pending);
++            return S_OK;
++        case MFT_MESSAGE_COMMAND_DRAIN:
++        case MFT_MESSAGE_NOTIFY_BEGIN_STREAMING:
++        case MFT_MESSAGE_NOTIFY_END_STREAMING:
++        case MFT_MESSAGE_NOTIFY_START_OF_STREAM:
++        case MFT_MESSAGE_NOTIFY_END_OF_STREAM:
++            return S_OK;
++        default:
++            return E_NOTIMPL;
++    }
++}
++
++static HRESULT WINAPI native_video_ProcessInput(IMFTransform *iface, DWORD id, IMFSample *sample, DWORD flags)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    HRESULT hr = S_OK;
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    if (flags || !sample) return E_INVALIDARG;
++    EnterCriticalSection(&transform->cs);
++    if (!transform->input_set || !transform->output_set) hr = MF_E_TRANSFORM_TYPE_NOT_SET;
++    else if (transform->pending) hr = MF_E_NOTACCEPTING;
++    else IMFSample_AddRef((transform->pending = sample));
++    LeaveCriticalSection(&transform->cs);
++    return hr;
++}
++
++static HRESULT WINAPI native_video_ProcessOutput(IMFTransform *iface, DWORD flags, DWORD count,
++        MFT_OUTPUT_DATA_BUFFER *output, DWORD *status)
++{
++    struct native_video_transform *transform = impl_from_IMFTransform(iface);
++    HRESULT hr = S_OK;
++
++    if (flags || count != 1 || !output || !status || output->pSample) return E_INVALIDARG;
++    if (output->dwStreamID) return MF_E_INVALIDSTREAMNUMBER;
++    *status = output->dwStatus = 0;
++    output->pEvents = NULL;
++    EnterCriticalSection(&transform->cs);
++    if (!transform->input_set || !transform->output_set) hr = MF_E_TRANSFORM_TYPE_NOT_SET;
++    else if (!transform->pending) hr = MF_E_TRANSFORM_NEED_MORE_INPUT;
++    else
++    {
++        /* Transfer the reference without copying or changing pixels, timing, or surface ownership. */
++        output->pSample = transform->pending;
++        transform->pending = NULL;
++    }
++    LeaveCriticalSection(&transform->cs);
++    return hr;
++}
++
++static const IMFTransformVtbl native_video_vtbl =
++{
++    native_video_QueryInterface,
++    native_video_AddRef,
++    native_video_Release,
++    native_video_GetStreamLimits,
++    native_video_GetStreamCount,
++    native_video_GetStreamIDs,
++    native_video_GetInputStreamInfo,
++    native_video_GetOutputStreamInfo,
++    native_video_GetAttributes,
++    native_video_GetStreamAttributes,
++    native_video_GetStreamAttributes,
++    native_video_DeleteInputStream,
++    native_video_AddInputStreams,
++    native_video_GetAvailableType,
++    native_video_GetAvailableType,
++    native_video_SetInputType,
++    native_video_SetOutputType,
++    native_video_GetInputCurrentType,
++    native_video_GetOutputCurrentType,
++    native_video_GetInputStatus,
++    native_video_GetOutputStatus,
++    native_video_SetOutputBounds,
++    native_video_ProcessEvent,
++    native_video_ProcessMessage,
++    native_video_ProcessInput,
++    native_video_ProcessOutput,
++};
++
++HRESULT create_native_video_transform(IMFMediaType *type, IMFTransform **out)
++{
++    struct native_video_transform *transform;
++    HRESULT hr;
++
++    if (!(transform = calloc(1, sizeof(*transform)))) return E_OUTOFMEMORY;
++    transform->IMFTransform_iface.lpVtbl = &native_video_vtbl;
++    transform->refcount = 1;
++    InitializeCriticalSection(&transform->cs);
++    if (FAILED(hr = native_video_copy_type(type, &transform->type))
++            || FAILED(hr = MFCreateAttributes(&transform->attributes, 1))
++            || FAILED(hr = IMFAttributes_SetUINT32(transform->attributes, &MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, 6)))
++    {
++        IMFTransform_Release(&transform->IMFTransform_iface);
++        return hr;
++    }
++
++    transform->input_set = transform->output_set = TRUE;
++    *out = &transform->IMFTransform_iface;
++    return S_OK;
++}
+--- a/dlls/mfreadwrite/reader.c
++++ b/dlls/mfreadwrite/reader.c
+@@ -36,6 +36,7 @@
+ 
+ #include "wine/debug.h"
+ #include "wine/list.h"
++#include "wine/mf_native_video.h"
+ 
+ #include "mf_private.h"
+ 
+@@ -91,6 +92,7 @@
+     struct list transforms;
+     IMFVideoSampleAllocatorEx *allocator;
+     IMFTransform *transform_service;
++    BOOL native_video_negotiated;
+     DWORD id;
+     unsigned int index;
+     enum media_stream_state state;
+@@ -2308,8 +2310,11 @@
+         IMFMediaType *type)
+ {
+     struct source_reader *reader = impl_from_IMFSourceReaderEx(iface);
++    struct media_stream *stream;
+     GUID major = {0}, subtype = {0};
+     const char *stage = "native type";
++    BOOL compressed = TRUE;
++    UINT32 decoded = FALSE;
+     UINT64 size = 0;
+     HRESULT hr;
+ 
+@@ -2334,6 +2339,7 @@
+ 
+     EnterCriticalSection(&reader->cs);
+ 
++    stream = &reader->streams[index];
+     IMFMediaType_GetGUID(type, &MF_MT_MAJOR_TYPE, &major);
+     IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype);
+     IMFMediaType_GetUINT64(type, &MF_MT_FRAME_SIZE, &size);
+@@ -2348,6 +2354,26 @@
+         TRACE("SetCurrentMediaType stream %lu subtype %s selected via %s.\n", index, debugstr_guid(&subtype), stage);
+         stage = "sample allocator";
+         hr = source_reader_setup_sample_allocator(reader, index);
++    }
++
++    if (IsEqualGUID(&major, &MFMediaType_Video) && list_empty(&stream->transforms))
++    {
++        IMFPresentationDescriptor_GetUINT32(reader->descriptor, &wine_mf_pd_decoded_video, &decoded);
++        stream->native_video_negotiated = decoded && SUCCEEDED(hr)
++                && SUCCEEDED(IMFMediaType_IsCompressedFormat(stream->current, &compressed)) && !compressed;
++    }
++    if (decoded)
++    {
++        GUID current = {0};
++        UINT64 native_size = 0, rate = 0;
++
++        IMFMediaType_GetGUID(stream->current, &MF_MT_SUBTYPE, &current);
++        IMFMediaType_GetUINT64(stream->current, &MF_MT_FRAME_SIZE, &native_size);
++        IMFMediaType_GetUINT64(stream->current, &MF_MT_FRAME_RATE, &rate);
++        MESSAGE("[madeira-mf] tid=%04lx SetCurrentMediaType stream=%lu requested=%s current=%s %ux%u fps=%u/%u native=%u hr=%#lx\n",
++                GetCurrentThreadId(), index, debugstr_guid(&subtype), debugstr_guid(&current),
++                (unsigned int)(native_size >> 32), (unsigned int)native_size, (unsigned int)(rate >> 32),
++                (unsigned int)rate, stream->native_video_negotiated, hr);
+     }
+ 
+     if (FAILED(hr) && IsEqualGUID(&major, &MFMediaType_Video))
+@@ -2592,15 +2618,38 @@
+     return hr;
+ }
+ 
++/* Only install this stage when a caller actually needs the transform service
++ * for negotiated native video. Other readers keep their transform graph. */
++static HRESULT source_reader_expose_native_video(struct media_stream *stream)
++{
++    struct transform_entry *entry;
++    HRESULT hr;
++
++    if (!(entry = calloc(1, sizeof(*entry)))) return E_OUTOFMEMORY;
++    if (FAILED(hr = create_native_video_transform(stream->current, &entry->transform)))
++    {
++        free(entry);
++        return hr;
++    }
++
++    entry->category = MFT_CATEGORY_VIDEO_PROCESSOR;
++    list_add_tail(&stream->transforms, &entry->entry);
++    IMFTransform_AddRef((stream->transform_service = entry->transform));
++    return S_OK;
++}
++
+ static HRESULT WINAPI src_reader_GetServiceForStream(IMFSourceReaderEx *iface, DWORD index, REFGUID service,
+         REFIID riid, void **object)
+ {
+     struct source_reader *reader = impl_from_IMFSourceReaderEx(iface);
+     IUnknown *obj = NULL;
++    BOOL native_video = FALSE;
+     HRESULT hr = S_OK;
+ 
+     TRACE("%p, %#lx, %s, %s, %p\n", iface, index, debugstr_guid(service), debugstr_guid(riid), object);
+ 
++    if (!object) return E_POINTER;
++    *object = NULL;
+     EnterCriticalSection(&reader->cs);
+ 
+     switch (index)
+@@ -2616,8 +2665,17 @@
+ 
+             if (index >= reader->stream_count)
+                 hr = MF_E_INVALIDSTREAMNUMBER;
+-            else if (!(obj = (IUnknown *)reader->streams[index].transform_service))
+-                hr = E_NOINTERFACE;
++            else
++            {
++                struct media_stream *stream = &reader->streams[index];
++
++                native_video = stream->native_video_negotiated && IsEqualGUID(service, &GUID_NULL)
++                        && IsEqualIID(riid, &IID_IMFTransform);
++                if (native_video && !stream->transform_service && list_empty(&stream->transforms))
++                    hr = source_reader_expose_native_video(stream);
++                if (SUCCEEDED(hr) && !(obj = (IUnknown *)stream->transform_service))
++                    hr = E_NOINTERFACE;
++            }
+             break;
+     }
+ 
+@@ -2647,6 +2705,13 @@
+ 
+     if (obj)
+         IUnknown_Release(obj);
++
++    if (native_video)
++        MESSAGE("[madeira-mf] tid=%04lx GetServiceForStream stream=%lu service=%s iid=%s native=%u hr=%#lx\n",
++                GetCurrentThreadId(), index, debugstr_guid(service), debugstr_guid(riid), native_video, hr);
++    else
++        TRACE("GetServiceForStream stream=%lu service=%s iid=%s hr=%#lx.\n", index, debugstr_guid(service),
++                debugstr_guid(riid), hr);
+ 
+     return hr;
+ }
