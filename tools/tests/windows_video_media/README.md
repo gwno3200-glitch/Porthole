@@ -20,7 +20,7 @@ reader.exe sharedassets1.resource --dxgi
 
 The test opens the bounded MP4 region through `IMFByteStream`, enumerates the source types and requests I420, NV12, YUY2, RGB32, ARGB32 and ABGR32 in separate readers. A pass requires `SetCurrentMediaType` to succeed, the negotiated subtype, frame size and rate to match, and the reader to deliver video and float PCM samples. `--basic` enables the Source Reader's basic video processing. `--dxgi` supplies a D3D11 device manager and requires a decoded sample even if a surface exposes no CPU byte count. A failure prints the actual HRESULT and the Video Processor and H.264 Decoder MFT activation results.
 
-The 985 reader logs the requested subtype, explicit frame size and failing stage for failed video `SetCurrentMediaType` calls. For MFT candidates, class IDs, activation and input/output HRESULTs, append `trace+mfreadwrite` to the session's Wine debug channels during the test.
+The 985 reader logs the requested subtype, explicit frame size and failing stage for failed video `SetCurrentMediaType` calls. For MFT candidates, class IDs, activation and input/output HRESULTs, use the per-game config `env.WINEDEBUG=err+all,trace+mfplat` during the test. The Source Reader and MFT enumeration both use the `mfplat` channel.
 
 ## Unity 2019.3.15f1 Windows player
 
