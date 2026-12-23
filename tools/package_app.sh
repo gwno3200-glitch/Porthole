@@ -32,5 +32,10 @@ if [ "$mode" = --sidestore ]; then
     test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.kernel.increased-memory-limit' "$w/app-entitlements.plist")" = true
 fi
 case "$out" in /*) dest="$out" ;; *) dest="$PWD/$out" ;; esac
-rm -f "$dest"; ( cd "$w" && zip -q -r -X "$dest" Payload )
+rm -f "$dest"
+if [ "$mode" = --sidestore ]; then
+    ( cd "$w" && zip -q -r -X -y "$dest" Payload )
+else
+    ( cd "$w" && zip -q -r -X "$dest" Payload )
+fi
 ls -l "$out"; shasum -a 256 "$out"

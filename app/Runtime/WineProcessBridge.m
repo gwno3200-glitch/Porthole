@@ -1441,10 +1441,10 @@ static int madeira_split_launch_args(const char *input, char *storage, size_t st
 
 static dispatch_source_t g_progname_timer;
 
-static void madeira_restore_media_parser_setting(NSString *previous)
+static void madeira_restore_session_setting(const char *name, NSString *previous)
 {
-    if (previous) setenv("MADEIRA_WG_64BIT", previous.UTF8String, 1);
-    else unsetenv("MADEIRA_WG_64BIT");
+    if (previous) setenv(name, previous.UTF8String, 1);
+    else unsetenv(name);
 }
 
 static void *wine_process_thread(void *arg) {
@@ -1456,6 +1456,12 @@ static void *wine_process_thread(void *arg) {
          * fallback, including videos embedded in Unity assets. Enable it before
          * Wine starts. The global and per-game config exports below can opt out. */
         setenv("MADEIRA_WG_64BIT", "1", 0);
+
+        const char *probes_setting = getenv("MADEIRA_PROBES");
+        NSString *previous_probes_setting = probes_setting ? @(probes_setting) : nil;
+        /* The packed runtime starts its thread-suspending profilers even in
+         * quiet mode. Keep the CPU counters, and make the profilers opt-in. */
+        setenv("MADEIRA_PROBES", "light", 0);
 
         /* Perf: the guest main thread runs ON this pthread. Promote to
          * USER_INTERACTIVE so it schedules on P-cores with minimal kernel
@@ -2618,7 +2624,8 @@ static void *wine_process_thread(void *arg) {
         if (extra_argc < 0) {
             dprintf(STDERR_FILENO, "[WineProc] launch rejected: invalid or oversized arguments (parser=%d)\n", extra_argc);
             wine_launched_process_did_exit((int)0xc000000d); /* STATUS_INVALID_PARAMETER */
-            madeira_restore_media_parser_setting(previous_media64_setting);
+            madeira_restore_session_setting("MADEIRA_WG_64BIT", previous_media64_setting);
+            madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
             g_wine_running = 0;
             wineserver_stop();
             return NULL;
@@ -2675,7 +2682,8 @@ static void *wine_process_thread(void *arg) {
             if (madeira_storage_native(g_prefix_path, workdir, native, sizeof(native)) || chdir(native)) {
                 dprintf(STDERR_FILENO, "[WineProc] external working folder unavailable; launch stopped\n");
                 wine_launched_process_did_exit((int)0xC000003A);
-                madeira_restore_media_parser_setting(previous_media64_setting);
+                madeira_restore_session_setting("MADEIRA_WG_64BIT", previous_media64_setting);
+                madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
                 g_wine_running = 0;
                 wineserver_stop();
                 return NULL;
@@ -2792,7 +2800,8 @@ static void *wine_process_thread(void *arg) {
             }
         }
 
-        madeira_restore_media_parser_setting(previous_media64_setting);
+        madeira_restore_session_setting("MADEIRA_WG_64BIT", previous_media64_setting);
+        madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
         g_wine_running = 0;
         /* ml1184: these belong to the launch that just ended; a later session in this app
          * run gets its own from its game, or madeira.cfg's. */

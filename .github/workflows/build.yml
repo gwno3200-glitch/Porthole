@@ -81,12 +81,6 @@ jobs:
           tools/package_app.sh build/DD/Build/Products/Release-iphoneos/Porthole.app "out/Porthole-${{ steps.pack.outputs.version }}-unsigned.ipa"
           tools/audit_ipa.sh "out/Porthole-${{ steps.pack.outputs.version }}-unsigned.ipa"
 
-      - name: Package SideStore IPA
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          tools/package_app.sh build/DD/Build/Products/Release-iphoneos/Porthole.app "out/Porthole-${{ steps.pack.outputs.version }}-sidestore.ipa" --sidestore
-          tools/audit_ipa.sh "out/Porthole-${{ steps.pack.outputs.version }}-sidestore.ipa"
-
       - name: Keep the IPA
         uses: actions/upload-artifact@v4
         with:
@@ -94,6 +88,12 @@ jobs:
           path: out/*-unsigned.ipa
           retention-days: 14
           if-no-files-found: error
+
+      - name: Package SideStore IPA
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          tools/package_app.sh build/DD/Build/Products/Release-iphoneos/Porthole.app "out/Porthole-${{ steps.pack.outputs.version }}-sidestore.ipa" --sidestore
+          tools/audit_ipa.sh "out/Porthole-${{ steps.pack.outputs.version }}-sidestore.ipa"
 
       - name: Keep the SideStore IPA
         if: github.event_name == 'workflow_dispatch'
