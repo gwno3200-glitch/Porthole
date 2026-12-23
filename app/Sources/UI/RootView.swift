@@ -31,7 +31,7 @@ struct RootView: View {
     /// Something else covers the screen, so a guide waits.
     private var coverUp: Bool { router.showSetup || router.showAdd || router.pickInstaller || session.tourGame != nil || (session.state != .idle && session.state != .enablingJIT && !isFailed) }
 
-    var body: some View {
+    private var applicationShell: some View {
         @Bindable var router = router
         @Bindable var guides = guides
         AppShell(tabs: tabs,
@@ -101,6 +101,11 @@ struct RootView: View {
                 do { session.start(try model.installerGame(from: urls[0])) } catch { installerError = ErrorText.plain(error) }
             }, onCancel: { router.pickInstaller = false })
         }
+    }
+
+    var body: some View {
+        @Bindable var guides = guides
+        applicationShell
         .confirm("Cannot run that", message: installerError, confirmTitle: "OK", isPresented: Binding(get: { installerError != nil }, set: { if !$0 { installerError = nil } })) {}
         .onChange(of: session.isActive) { _, running in
             SteamStore.shared.gameRunning(running)
@@ -110,10 +115,7 @@ struct RootView: View {
         }
         // Compatibility badges: when the app opens, when the game list changes, and when the app comes back to the front. (The Library used to do this itself.)
         .task { await Task.detached(priority: .utility) { SteamClientTraces.scrub(); SecretFiles.sweep() }.value; StoreNetwork.purgeOldCache() }
-        .task(id: model.games.map(\.id)) {
-            await CompatStore.shared.flushQueue()
-            await CompatStore.shared.refreshBadges(for: model.games)
-        }
+        .task(id: model.games.map(\.id)) { await refreshCompatibility() }
         // A game that starts turns the screen to landscape and holds it there (Settings > Display, or the game's own page); the screen is free again when it ends.
         .onChange(of: session.isActive) { _, active in AutoLandscape.apply(landscape: active && AutoLandscape.wanted(for: session.game)) }
         .onChange(of: scenePhase) { _, phase in
@@ -121,7 +123,7 @@ struct RootView: View {
             if phase == .active { SteamStore.shared.refreshIfStale() }
             if phase == .active { Task { await AutoFixRules.shared.refreshIfStale() } }
             if phase == .active, UserDefaults.standard.bool(forKey: "f4.problemsSent") { Task { await ProblemTracker.shared.refresh() } }
-            if phase == .active { Task { await CompatStore.shared.flushQueue(); await CompatStore.shared.refreshBadges(for: model.games) } }
+            if phase == .active { Task { await refreshCompatibility() } }
             if phase == .active { Task { await DriveWatcher.shared.foreground() } }
             DriveWatcher.shared.setActive(phase == .active)
         }
@@ -174,6 +176,11 @@ struct RootView: View {
                                               set: { if !$0 { session.dismiss() } })) {
             SessionView().environmentObject(session)
         }
+    }
+
+    private func refreshCompatibility() async {
+        await CompatStore.shared.flushQueue()
+        await CompatStore.shared.refreshBadges(for: model.games)
     }
 
     private var setupGuide: some View {
