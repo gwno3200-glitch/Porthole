@@ -10,8 +10,9 @@ final class LogTail {
     private var source: DispatchSourceFileSystemObject?
     private var pollTimer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "com.madeira.logtail", qos: .utility)
+    private var readBuffer = [UInt8](repeating: 0, count: 64 * 1024)
     private var lineBuffer = Data()
-    private var lastSize: off_t = 0
+    private var scannedBytes = 0
     private var displayPaused = false
     /// Poll ticks since the last read while the display is paused.
     private var pausedTicks = 0
@@ -67,7 +68,8 @@ final class LogTail {
 
         // Seek to start so we get the whole log (so the UI matches the file)
         lseek(fd, 0, SEEK_SET)
-        lastSize = 0
+        lineBuffer.removeAll(keepingCapacity: true)
+        scannedBytes = 0
 
         // Watch for size growth via DispatchSource (kqueue under the hood)
         let s = DispatchSource.makeFileSystemObjectSource(
@@ -116,29 +118,33 @@ final class LogTail {
 
     private func readAvailable() {
         guard fd >= 0 else { return }
-        var buf = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let n = buf.withUnsafeMutableBytes { ptr in
+            let n = readBuffer.withUnsafeMutableBytes { ptr in
                 read(fd, ptr.baseAddress, ptr.count)
             }
             if n <= 0 { break }
-            lineBuffer.append(contentsOf: buf[0..<n])
+            lineBuffer.append(contentsOf: readBuffer[..<n])
             flushLines()
         }
     }
 
     private func flushLines() {
-        while let nlIdx = lineBuffer.firstIndex(of: 0x0A) {
-            let lineData = lineBuffer.prefix(nlIdx)
-            lineBuffer.removeSubrange(0...nlIdx)
-            if let line = String(data: Data(lineData), encoding: .utf8),
+        // Scan each byte once, then remove all complete lines in one move.
+        var lineStart = lineBuffer.startIndex
+        var scanStart = lineStart + scannedBytes
+        while let newline = lineBuffer[scanStart...].firstIndex(of: 0x0A) {
+            if let line = String(data: lineBuffer[lineStart..<newline], encoding: .utf8),
                !line.isEmpty {
                 onLine(line)
             }
+            lineStart = newline + 1
+            scanStart = lineStart
         }
+        lineBuffer.removeSubrange(lineBuffer.startIndex..<lineStart)
         // Don't let the buffer grow unbounded if a single "line" is huge
         if lineBuffer.count > 1024 * 1024 {
             lineBuffer.removeAll(keepingCapacity: true)
         }
+        scannedBytes = lineBuffer.count
     }
 }

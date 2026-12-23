@@ -1440,8 +1440,23 @@ static int madeira_split_launch_args(const char *input, char *storage, size_t st
 }
 
 static dispatch_source_t g_progname_timer;
+
+static void madeira_restore_media_parser_setting(NSString *previous)
+{
+    if (previous) setenv("MADEIRA_WG_64BIT", previous.UTF8String, 1);
+    else unsetenv("MADEIRA_WG_64BIT");
+}
+
 static void *wine_process_thread(void *arg) {
     @autoreleasepool {
+        const char *media64_setting = getenv("MADEIRA_WG_64BIT");
+        NSString *previous_media64_setting = media64_setting ? @(media64_setting) : nil;
+        /* The packed ARM64EC winegstreamer table opens only its WMA decoder
+         * by default. The parser also backs Media Foundation's MP4 byte-stream
+         * fallback, including videos embedded in Unity assets. Enable it before
+         * Wine starts. The global and per-game config exports below can opt out. */
+        setenv("MADEIRA_WG_64BIT", "1", 0);
+
         /* Perf: the guest main thread runs ON this pthread. Promote to
          * USER_INTERACTIVE so it schedules on P-cores with minimal kernel
          * timer coalescing (same rationale as start_thread in
@@ -2603,6 +2618,7 @@ static void *wine_process_thread(void *arg) {
         if (extra_argc < 0) {
             dprintf(STDERR_FILENO, "[WineProc] launch rejected: invalid or oversized arguments (parser=%d)\n", extra_argc);
             wine_launched_process_did_exit((int)0xc000000d); /* STATUS_INVALID_PARAMETER */
+            madeira_restore_media_parser_setting(previous_media64_setting);
             g_wine_running = 0;
             wineserver_stop();
             return NULL;
@@ -2659,6 +2675,7 @@ static void *wine_process_thread(void *arg) {
             if (madeira_storage_native(g_prefix_path, workdir, native, sizeof(native)) || chdir(native)) {
                 dprintf(STDERR_FILENO, "[WineProc] external working folder unavailable; launch stopped\n");
                 wine_launched_process_did_exit((int)0xC000003A);
+                madeira_restore_media_parser_setting(previous_media64_setting);
                 g_wine_running = 0;
                 wineserver_stop();
                 return NULL;
@@ -2775,6 +2792,7 @@ static void *wine_process_thread(void *arg) {
             }
         }
 
+        madeira_restore_media_parser_setting(previous_media64_setting);
         g_wine_running = 0;
         /* ml1184: these belong to the launch that just ended; a later session in this app
          * run gets its own from its game, or madeira.cfg's. */
