@@ -18,11 +18,12 @@ reader.exe sharedassets1.resource --basic
 reader.exe sharedassets1.resource --dxgi
 reader.exe sharedassets1.resource --get-transform
 reader.exe sharedassets1.resource --unity
+reader.exe sharedassets1.resource --unity-advanced
 ```
 
 The test opens the bounded MP4 region through `IMFByteStream`, enumerates the source types and requests I420, NV12, YUY2, RGB32, ARGB32 and ABGR32 in separate readers. A pass requires `SetCurrentMediaType` to succeed, the negotiated subtype, frame size and rate to match, and the reader to deliver video and float PCM samples. `--basic` enables the Source Reader's basic video processing. `--dxgi` supplies a D3D11 device manager and requires a decoded sample even if a surface exposes no CPU byte count. A failure prints the actual HRESULT and the Video Processor and H.264 Decoder MFT activation results.
 
-`--get-transform` follows the checked Unity 2019.3.15f1 player sequence after type selection. It requests `IMFTransform` with service `GUID_NULL` at the numeric video stream index, queries input and output types, and reads `MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT`. In addition to decoded video and AAC samples, it verifies that the MFT forwards the same `IMFSample` and that flush clears queued input. `--unity` repeats this sequence with a DXGI device manager and creates and exercises Unity's separate ARGB32 video sample allocator. The explicit I420/DXGI rejection remains visible in `--dxgi`.
+`--get-transform` follows the checked Unity 2019.3.15f1 player sequence after type selection. It requests `IMFTransform` with service `GUID_NULL` at the numeric video stream index, queries input and output types, and reads `MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT`. In addition to decoded video and AAC samples, it verifies that the MFT forwards the same `IMFSample` and that flush clears queued input. `--unity` repeats this sequence with a DXGI device manager and exercises Unity's optional stream attributes and separate ARGB32 video sample allocator. `--unity-advanced` also enables the advanced video processing flag used by Unity's format selection. The explicit I420/DXGI rejection remains visible in `--dxgi`.
 
 The 986 reader logs the requested and selected video types, dimensions, frame rate and result during decoded native video setup and the transform service GUID, IID, index and result at lookup. For MFT candidates, class IDs, activation and input/output HRESULTs, use the per-game config `env.WINEDEBUG=err+all,trace+mfplat` during the test. The Source Reader and MFT enumeration both use the `mfplat` channel.
 

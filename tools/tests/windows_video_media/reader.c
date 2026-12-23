@@ -151,7 +151,7 @@ static BOOL unity_get_video_transform(IMFSourceReader *reader, const GUID *subty
 {
     static const GUID null_service = {0};
     IMFVideoSampleAllocatorEx *allocator = NULL;
-    IMFAttributes *attrs = NULL;
+    IMFAttributes *attrs = NULL, *output_attrs = NULL;
     IMFMediaType *type = NULL;
     IMFTransform *transform = NULL;
     IMFSample *surface = NULL;
@@ -169,6 +169,13 @@ static BOOL unity_get_video_transform(IMFSourceReader *reader, const GUID *subty
             || !IsEqualGUID(&actual, subtype)) goto done;
     IMFMediaType_Release(type);
     type = NULL;
+    if (manager && check("Optional GetOutputStreamAttributes(0)",
+            IMFTransform_GetOutputStreamAttributes(transform, 0, &output_attrs)))
+    {
+        IMFAttributes_SetUINT32(output_attrs, &MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT);
+        IMFAttributes_SetUINT32(output_attrs, &MF_SA_D3D11_BINDFLAGS, 0x208);
+        IMFAttributes_SetUINT32(output_attrs, &MF_SA_D3D11_SHARED_WITHOUT_MUTEX, TRUE);
+    }
     if (!transform || !check("IMFTransform::GetOutputCurrentType(0)",
             IMFTransform_GetOutputCurrentType(transform, 0, &type))) goto done;
     if (!check("Get transform output subtype", IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &actual))
@@ -208,6 +215,7 @@ done:
     if (surface) IMFSample_Release(surface);
     if (allocator) IMFVideoSampleAllocatorEx_Release(allocator);
     if (attrs) IMFAttributes_Release(attrs);
+    if (output_attrs) IMFAttributes_Release(output_attrs);
     if (type) IMFMediaType_Release(type);
     if (transform) IMFTransform_Release(transform);
     return success;
@@ -302,15 +310,16 @@ int main(int argc, char **argv)
     ID3D11Device *device = NULL;
     UINT token, i;
     unsigned int failures = 0;
-    BOOL dxgi, get_transform, unity;
+    BOOL dxgi, get_transform, unity, advanced;
     const char *mode = argc == 3 ? argv[2] : "";
 
-    unity = !strcmp(mode, "--unity");
+    advanced = !strcmp(mode, "--unity-advanced");
+    unity = advanced || !strcmp(mode, "--unity");
     dxgi = unity || !strcmp(mode, "--dxgi");
     get_transform = unity || !strcmp(mode, "--get-transform");
     if (argc < 2 || argc > 3 || (*mode && !dxgi && !get_transform && strcmp(mode, "--basic")))
     {
-        fprintf(stderr, "usage: reader.exe sharedassets1.resource [--basic|--dxgi|--get-transform|--unity]\n");
+        fprintf(stderr, "usage: reader.exe sharedassets1.resource [--basic|--dxgi|--get-transform|--unity|--unity-advanced]\n");
         return 2;
     }
     if (!check("CoInitializeEx", CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 2;
@@ -319,7 +328,9 @@ int main(int argc, char **argv)
         CoUninitialize();
         return 2;
     }
-    if (!check("MFCreateAttributes", MFCreateAttributes(&options, 2))) goto error;
+    if (!check("MFCreateAttributes", MFCreateAttributes(&options, 2))
+            || (advanced && !check("Enable advanced video processing", IMFAttributes_SetUINT32(options,
+                &MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE)))) goto error;
     if (dxgi)
     {
         if (!check("D3D11CreateDevice", D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
