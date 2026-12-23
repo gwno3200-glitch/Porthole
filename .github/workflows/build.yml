@@ -1,4 +1,4 @@
-# Builds an unsigned Porthole IPA from a pull request (or main) and attaches it to the run. It never signs, publishes or uses a secret.
+# Builds an unsigned Porthole IPA and attaches it to the run. Manual runs also attach an ad hoc IPA with the requested entitlements for re-signing.
 #
 # The engine (Wine, FEX, DXMT, the Discord libraries) is not built here: it is one prebuilt file, the "engine pack", published once on a release of the
 # upstream repository and pinned by its SHA-256 in docs/ENGINE_PACK.sha256 (see docs/ENGINE_PACK.md). It is downloaded once and cached, so a build only compiles
@@ -81,10 +81,25 @@ jobs:
           tools/package_app.sh build/DD/Build/Products/Release-iphoneos/Porthole.app "out/Porthole-${{ steps.pack.outputs.version }}-unsigned.ipa"
           tools/audit_ipa.sh "out/Porthole-${{ steps.pack.outputs.version }}-unsigned.ipa"
 
+      - name: Package SideStore IPA
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          tools/package_app.sh build/DD/Build/Products/Release-iphoneos/Porthole.app "out/Porthole-${{ steps.pack.outputs.version }}-sidestore.ipa" --sidestore
+          tools/audit_ipa.sh "out/Porthole-${{ steps.pack.outputs.version }}-sidestore.ipa"
+
       - name: Keep the IPA
         uses: actions/upload-artifact@v4
         with:
           name: Porthole-${{ steps.pack.outputs.version }}-unsigned
-          path: out/*.ipa
+          path: out/*-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Keep the SideStore IPA
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Porthole-${{ steps.pack.outputs.version }}-sidestore
+          path: out/*-sidestore.ipa
           retention-days: 14
           if-no-files-found: error
