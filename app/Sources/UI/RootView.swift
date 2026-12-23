@@ -34,10 +34,10 @@ struct RootView: View {
     private var applicationShell: some View {
         @Bindable var router = router
         @Bindable var guides = guides
-        AppShell(tabs: tabs,
-                 selection: Binding(get: { Self.tabIDs[router.tab] ?? "home" }, set: { id in router.tab = Self.tabIDs.first { $0.value == id }?.key ?? .library }),
-                 showHints: ControllerInput.shared.connected,
-                 onHelp: { guides.show(tabGuide) }) {
+        return AppShell(tabs: tabs,
+                        selection: Binding(get: { Self.tabIDs[router.tab] ?? "home" }, set: { id in router.tab = Self.tabIDs.first { $0.value == id }?.key ?? .library }),
+                        showHints: ControllerInput.shared.connected,
+                        onHelp: { guides.show(tabGuide) }) {
             Group {
                 switch router.tab {
                 case .library: HomeScreen()
