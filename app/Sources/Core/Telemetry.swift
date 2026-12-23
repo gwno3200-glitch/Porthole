@@ -218,7 +218,10 @@ final class Telemetry {
             }
             s.topThreadPercent = cpu.busiest
             s.engine = EngineStats.read(from: LogStore.shared.logFileURL)
-        } else { gpuMeterOn = false }
+        } else if gpuMeterOn {
+            madeira_gpu_meter_enable(0)
+            gpuMeterOn = false
+        }
         if PresentTimer.shared.isRunning {
             // With frame generation making pictures, a game frame is more than one picture, and the engine says how fast the game itself draws.
             let (generating, perFrame, gameFPS) = MainActor.assumeIsolated { () -> (Bool, Int, Double?) in

@@ -2749,11 +2749,17 @@ static void *wine_process_thread(void *arg) {
          * been applied. The desktop's periodic dumps are for detailed runs. */
         const char *probes = getenv("MADEIRA_PROBES");
         const char *desktop = getenv("MADEIRA_DESKTOP");
-        BOOL desktopDiagnostics = desktop && desktop[0] == '1' &&
-                                  !(probes && (!strcmp(probes, "0") || !strcmp(probes, "light")));
+        BOOL lightDiagnostics = probes && (!strcmp(probes, "0") || !strcmp(probes, "light"));
+        BOOL desktopDiagnostics = desktop && desktop[0] == '1' && !lightDiagnostics;
         winios_set_desktop_diagnostics(desktopDiagnostics);
         dprintf(STDERR_FILENO, "[desktop-diag] periodic desktop stacks and window tree: %s\n",
                 desktopDiagnostics ? "on" : "off");
+        /* The packed warmer reads this once. Reduce the periodic address-space
+         * inventories while keeping the first inventory and ordinary warming
+         * and footprint sampling at their existing cadence. */
+        BOOL defaultWarmerSweep = lightDiagnostics && !getenv("MADEIRA_WARMER_SWEEP_CYCLES") &&
+                                  !getenv("MADEIRA_LEAN_DIAG");
+        if (defaultWarmerSweep) setenv("MADEIRA_WARMER_SWEEP_CYCLES", "150", 0);
         LOG("Calling __wine_main...");
 
         /* WoW64: publish the main image's machine so the unix side reserves
@@ -2812,6 +2818,7 @@ static void *wine_process_thread(void *arg) {
 
         madeira_restore_session_setting("MADEIRA_WG_64BIT", previous_media64_setting);
         winios_set_desktop_diagnostics(0);
+        if (defaultWarmerSweep) unsetenv("MADEIRA_WARMER_SWEEP_CYCLES");
         madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
         g_wine_running = 0;
         /* ml1184: these belong to the launch that just ended; a later session in this app
