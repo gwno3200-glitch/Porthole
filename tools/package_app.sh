@@ -17,19 +17,27 @@ rm -rf "$w"/Payload/*.app/_CodeSignature
 "$(dirname "$0")/scrub_paths.py" "$w/Payload" ${SCRUB_ALLOW:+--allow "$SCRUB_ALLOW"} ${SCRUB_STRICT:+--strict}
 if [ "$mode" = --sidestore ]; then
     bundle="$w/Payload/$(basename "$app")"
-    # Stage the requested entitlements on Mach-O binaries for the sideloader
-    # to read. SideStore must still sign with a matching provisioning profile.
+    entitlement=com.apple.developer.kernel.increased-memory-limit
+    # Match the memory IPA's requested capability. SideStore supplies the
+    # signing identity and the other entitlements from its provisioning profiles.
+    python3 - "$here/app/F4.entitlements" "$w/sidestore-entitlements.plist" "$entitlement" <<'PY'
+import plistlib
+import sys
+
+source, destination, entitlement = sys.argv[1:]
+with open(source, "rb") as f:
+    if plistlib.load(f).get(entitlement) is not True:
+        raise SystemExit(f"Expected {entitlement} in app/F4.entitlements")
+with open(destination, "wb") as f:
+    plistlib.dump({entitlement: True}, f)
+PY
     while IFS= read -r -d '' component; do
-        case "$component" in
-            */F4MemoryHost.appex)
-                codesign --force --sign - --entitlements "$here/app/MemoryHost/MemoryHost.entitlements" --generate-entitlement-der "$component" ;;
-            *) codesign --force --sign - "$component" ;;
-        esac
+        codesign --force --sign - "$component"
     done < <(find "$bundle" -depth \( -name '*.framework' -o -name '*.appex' -o -name '*.dylib' \) -print0)
-    codesign --force --sign - --entitlements "$here/app/F4.entitlements" --generate-entitlement-der "$bundle"
+    codesign --force --sign - --entitlements "$w/sidestore-entitlements.plist" --generate-entitlement-der "$bundle"
     codesign --verify --deep --strict "$bundle"
     codesign -d --entitlements :- "$bundle" > "$w/app-entitlements.plist"
-    test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.kernel.increased-memory-limit' "$w/app-entitlements.plist")" = true
+    test "$(/usr/libexec/PlistBuddy -c "Print :$entitlement" "$w/app-entitlements.plist")" = true
 fi
 case "$out" in /*) dest="$out" ;; *) dest="$PWD/$out" ;; esac
 rm -f "$dest"
