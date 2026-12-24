@@ -21,7 +21,8 @@ enum GameLogTail {
 
     static func begin() {
         guard timer == nil, EngineOptions.value("env.PORTHOLE_GAME_LOG") != "0" else { return }
-        let st = State(trace: EngineOptions.value("env.PORTHOLE_LOAD_TRACE") == "1")
+        let trace = MadeiraConfig.gameValue("env.PORTHOLE_LOAD_TRACE") ?? EngineOptions.value("env.PORTHOLE_LOAD_TRACE")
+        let st = State(trace: trace == "1")
         state = st
         let root = AppModel.driveC.appendingPathComponent("users")
         let t = DispatchSource.makeTimerSource(queue: queue)

@@ -30,7 +30,7 @@ workflows:
           tar -xzf "$build_root/$engine_archive" -C "$build_root" engine-headers
           mkdir -p vendor/Madeira
           cp -R "$build_root/engine-headers/." vendor/Madeira/
-          tools/stage_media_overlay.sh app/RuntimeStage/Resources/arm64ec-windows
+          tools/stage_engine_overlays.sh app/RuntimeStage/Resources/arm64ec-windows
           python3 tools/prepare_stikjit.py
 
           command -v xcodegen >/dev/null || brew install xcodegen

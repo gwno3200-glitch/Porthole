@@ -1467,6 +1467,8 @@ static void *wine_process_thread(void *arg) {
         NSString *previous_tls_x64 = tls_x64_setting ? @(tls_x64_setting) : nil;
         const char *cs_x64_setting = getenv("MADEIRA_CS_X64");
         NSString *previous_cs_x64 = cs_x64_setting ? @(cs_x64_setting) : nil;
+        const char *smc_setting = getenv("MADEIRA_SMC_HOT_PAGE");
+        NSString *previous_smc_setting = smc_setting ? @(smc_setting) : nil;
         /* The packed runtime starts its thread-suspending profilers even in
          * quiet mode. Keep the CPU counters, and make the profilers opt-in. */
         setenv("MADEIRA_PROBES", "light", 0);
@@ -2637,6 +2639,7 @@ static void *wine_process_thread(void *arg) {
             madeira_restore_session_setting("PORTHOLE_LOAD_TRACE", previous_trace_setting);
             madeira_restore_session_setting("MADEIRA_TLS_X64", previous_tls_x64);
             madeira_restore_session_setting("MADEIRA_CS_X64", previous_cs_x64);
+            madeira_restore_session_setting("MADEIRA_SMC_HOT_PAGE", previous_smc_setting);
             g_wine_running = 0;
             wineserver_stop();
             return NULL;
@@ -2698,6 +2701,7 @@ static void *wine_process_thread(void *arg) {
                 madeira_restore_session_setting("PORTHOLE_LOAD_TRACE", previous_trace_setting);
                 madeira_restore_session_setting("MADEIRA_TLS_X64", previous_tls_x64);
                 madeira_restore_session_setting("MADEIRA_CS_X64", previous_cs_x64);
+                madeira_restore_session_setting("MADEIRA_SMC_HOT_PAGE", previous_smc_setting);
                 g_wine_running = 0;
                 wineserver_stop();
                 return NULL;
@@ -2773,10 +2777,16 @@ static void *wine_process_thread(void *arg) {
         BOOL defaultWarmerSweep = lightDiagnostics && !getenv("MADEIRA_WARMER_SWEEP_CYCLES") &&
                                   !getenv("MADEIRA_LEAN_DIAG");
         if (defaultWarmerSweep) setenv("MADEIRA_WARMER_SWEEP_CYCLES", "150", 0);
+        /* These native workers warm the JIT mappings and heal stale pointers
+         * in the background. Leave their duties intact and let them schedule
+         * at utility priority while guest and fault-delivery threads run. */
+        BOOL defaultNativeEco = !getenv("MADEIRA_ECO_NATIVE");
+        if (defaultNativeEco) setenv("MADEIRA_ECO_NATIVE", "1", 0);
         const char *loadTrace = getenv("PORTHOLE_LOAD_TRACE");
-        BOOL trace = loadTrace && !strcmp(loadTrace, "1");
-        winios_set_load_trace(trace);
-        BOOL tracePower = trace && !getenv("MADEIRA_POWER_PROBE");
+        BOOL fullTrace = loadTrace && !strcmp(loadTrace, "1");
+        BOOL timing = loadTrace && !strcmp(loadTrace, "timing");
+        winios_set_load_trace(fullTrace ? 2 : timing ? 1 : 0);
+        BOOL tracePower = fullTrace && !getenv("MADEIRA_POWER_PROBE");
         if (tracePower) setenv("MADEIRA_POWER_PROBE", "1", 0);
         LOG("Calling __wine_main...");
 
@@ -2838,11 +2848,13 @@ static void *wine_process_thread(void *arg) {
         winios_set_desktop_diagnostics(0);
         winios_set_load_trace(0);
         if (defaultWarmerSweep) unsetenv("MADEIRA_WARMER_SWEEP_CYCLES");
+        if (defaultNativeEco) unsetenv("MADEIRA_ECO_NATIVE");
         if (tracePower) unsetenv("MADEIRA_POWER_PROBE");
         madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
         madeira_restore_session_setting("PORTHOLE_LOAD_TRACE", previous_trace_setting);
         madeira_restore_session_setting("MADEIRA_TLS_X64", previous_tls_x64);
         madeira_restore_session_setting("MADEIRA_CS_X64", previous_cs_x64);
+        madeira_restore_session_setting("MADEIRA_SMC_HOT_PAGE", previous_smc_setting);
         g_wine_running = 0;
         /* ml1184: these belong to the launch that just ended; a later session in this app
          * run gets its own from its game, or madeira.cfg's. */

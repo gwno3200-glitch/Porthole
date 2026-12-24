@@ -905,8 +905,8 @@ static _Atomic unsigned int g_text_generation;
 static pthread_mutex_t g_input_drain_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_load_trace;
 
-void winios_set_load_trace(int enabled) {
-    atomic_store_explicit(&g_load_trace, enabled, memory_order_relaxed);
+void winios_set_load_trace(int mode) {
+    atomic_store_explicit(&g_load_trace, mode, memory_order_relaxed);
 }
 
 int winios_load_trace_active(void) {

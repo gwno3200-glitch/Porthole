@@ -49,6 +49,6 @@ OVERRIDES="${OVERRIDES:-$F4_BUILD_ROOT/ec-out}"
 for dll in "$OVERRIDES"/*.dll "$OVERRIDES"/*.exe; do case "$dll" in *.orig.dll) continue;; esac; [ -f "$dll" ] && cp "$dll" "$STAGE/Resources/arm64ec-windows/" && echo "override: $(basename "$dll")"; done
 # Our own gdiplus.dll (patches/0001): the Madeira snapshot ships none and Factorio will not start without it. Always included, so a re-stage can never drop it.
 [ -f "$STAGE/Resources/arm64ec-windows/gdiplus.dll" ] || { cp "$HERE/patches/0001-gdiplus.dll" "$STAGE/Resources/arm64ec-windows/gdiplus.dll" && echo "added gdiplus.dll (patches/0001)"; }
-"$HERE/tools/stage_media_overlay.sh" "$STAGE/Resources/arm64ec-windows"
+"$HERE/tools/stage_engine_overlays.sh" "$STAGE/Resources/arm64ec-windows"
 ln -sfn "$STAGE" "$HERE/app/RuntimeStage"
 echo "staged at $STAGE: $(ls "$STAGE/lib" | wc -l) libs, $(ls "$STAGE/Resources/arm64ec-windows" | wc -l) arm64ec DLLs, $(ls "$STAGE/Resources/x86_64-vcruntime" | wc -l) vcruntime DLLs"

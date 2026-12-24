@@ -62,14 +62,20 @@ enum GameFixes {
 
     static let disabledSuffix = ".porthole-disabled"
 
-    /// Library of Ruina's Unity resource pass repeatedly enters Wine for
-    /// thread-local storage and uncontended critical sections. The 988 log
-    /// measured up to 1.75 million x64-to-EC calls/s in that pass.
-    static func prefersX64WinAPIFastPaths(steamAppID: Int?, executable: String) -> Bool {
+    static func isLibraryOfRuina(steamAppID: Int?, executable: String) -> Bool {
         if steamAppID == 1_256_670 { return true }
         let name = executable.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last
         return name?.lowercased() == "libraryofruina.exe"
     }
+
+    static let libraryOfRuinaEngineDefaults = [
+        ("env.MADEIRA_TLS_X64", "1"),
+        ("env.MADEIRA_CS_X64", "1"),
+        // Mono can rewrite a page in short bursts. Promote it earlier while
+        // keeping FEX's instruction validation and invalidation on code changes.
+        ("env.MADEIRA_SMC_HOT_PAGE", "16"),
+        ("env.PORTHOLE_LOAD_TRACE", "timing"),
+    ]
 
     static let known: [Fix] = [
         Fix(steamAppID: 242760, title: "The Forest",

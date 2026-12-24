@@ -76,7 +76,7 @@ jobs:
           mkdir -p vendor/Madeira
           tmp="$(mktemp -d)"; tar -xzf "engine-pack/${{ steps.pack.outputs.name }}" -C "$tmp" engine-headers
           cp -R "$tmp/engine-headers/." vendor/Madeira/
-          tools/stage_media_overlay.sh app/RuntimeStage/Resources/arm64ec-windows
+          tools/stage_engine_overlays.sh app/RuntimeStage/Resources/arm64ec-windows
 
       - name: StikJIT (cached; the script checks its digest)
         uses: actions/cache@v4

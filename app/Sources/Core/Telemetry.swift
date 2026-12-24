@@ -107,6 +107,7 @@ final class Telemetry {
     private var lastResources: porthole_process_resources?
     private var lastThreadCount = 0
     private var traceLoading = false
+    private var tracePower = false
     private var traceWasActive = false
     private var traceThroughMs = 0.0
     private var tracePresents: UInt64 = 0
@@ -140,7 +141,9 @@ final class Telemetry {
         lastPresents = madeira_frame_count(); lastTick = Date(); lastLowFPS = 0; ticks = 0
         lastResources = Self.processResources()
         lastThreadCount = 0
-        traceLoading = winios_load_trace_active() != 0
+        let traceMode = winios_load_trace_active()
+        traceLoading = traceMode != 0
+        tracePower = traceMode == 2
         traceWasActive = UIApplication.shared.applicationState == .active
         traceThroughMs = lastResources?.wall_ms ?? ProcessInfo.processInfo.systemUptime * 1000
         tracePresents = traceLoading ? madeira_shown_frame_count() : 0
@@ -230,7 +233,7 @@ final class Telemetry {
                 s.drainPerHour = (start.level - level) * 100 / (now.timeIntervalSince(start.time) / 3600)
             }
         }
-        if detailWanted || traceLoading {
+        if detailWanted || tracePower {
             if !gpuMeterOn { madeira_gpu_meter_enable(1); gpuMeterOn = true; lastGPUBusy = madeira_gpu_meter_busy_seconds(); lastGPUBuffers = madeira_gpu_meter_cmdbufs() }
             else {
                 let busy = madeira_gpu_meter_busy_seconds(), buffers = madeira_gpu_meter_cmdbufs()
@@ -306,6 +309,7 @@ final class Telemetry {
         }
         traceThroughMs = max(traceThroughMs, nowMs)
         traceWasActive = active
+        guard tracePower else { return }
         let counters = delta.map {
             String(format: "dt_ms=%.1f cpu_pct=%.1f cpu_W=%.3f",
                    $0.wall_ms, s.cpuPercent, Double($0.energy_nj) / $0.wall_ms / 1e6)

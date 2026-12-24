@@ -80,8 +80,8 @@ enum EngineOptions {
                          info: "Keep uncontended and recursive critical sections in translated code. Waiting still uses Wine. The game default enables it for Library of Ruina. Applies to the next start.",
                          choices: [("", "Game default"), ("0", "Off"), ("1", "On")]),
             EngineOption(key: "env.PORTHOLE_LOAD_TRACE", title: "Loading and power trace", symbol: "chart.xyaxis.line",
-                         info: "Logs one-second resource counters, gaps between game presents and power readings the device makes available. Enable for a comparison run, then restart Porthole.",
-                         choices: [("", "Off"), ("1", "Record")]),
+                         info: "Records long gaps between visible game frames. Record power also samples CPU, memory and the GPU. Library of Ruina records frame gaps by default. Applies to the next start.",
+                         choices: [("", "Game default"), ("0", "Off"), ("timing", "Frame gaps"), ("1", "Record power")]),
         ]),
         EngineOptionGroup(title: "Memory", options: [
             EngineOption(key: "totalphys", title: "Memory reported to games", symbol: "gauge.with.dots.needle.33percent",
@@ -362,10 +362,10 @@ enum EngineLaunch {
             if !routeLines.isEmpty { own = routeLines.joined(separator: "\n") + (own.isEmpty ? "" : "\n" + own); LogStore.shared.log("[engine] graphics route for this game: " + routeLines.joined(separator: ", ")) }
             // A known game's own lines (GameFixes), first: the person's text wins where both set a key. The app reads some of them before the runtime starts.
             if let fix = GameFixes.fix(forSteamAppID: game.dockAppID ?? game.steamAppID), !fix.configLines.isEmpty { own = fix.configLines.joined(separator: "\n") + (own.isEmpty ? "" : "\n" + own) }
-            if GameFixes.prefersX64WinAPIFastPaths(steamAppID: game.dockAppID ?? game.steamAppID, executable: game.exe) {
-                let defaults = ["env.MADEIRA_TLS_X64", "env.MADEIRA_CS_X64"].filter { MadeiraConfig.get($0) == nil }
+            if GameFixes.isLibraryOfRuina(steamAppID: game.dockAppID ?? game.steamAppID, executable: game.exe) {
+                let defaults = GameFixes.libraryOfRuinaEngineDefaults.filter { MadeiraConfig.get($0.0) == nil }
                 if !defaults.isEmpty {
-                    own = (defaults.map { "\($0) = 1" } + [own]).joined(separator: "\n")
+                    own = (defaults.map { "\($0.0) = \($0.1)" } + [own]).joined(separator: "\n")
                 }
             }
             // A Unity game with Rewired's Windows.Gaming.Input plugin sees no controller unless the host pads are also gamepads (see GameFixes.usesRewiredWindowsGamingInput).
