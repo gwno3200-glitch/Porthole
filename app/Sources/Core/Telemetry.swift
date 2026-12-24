@@ -106,8 +106,6 @@ final class Telemetry {
     private var lastTick = Date()
     private var lastResources: porthole_process_resources?
     private var lastThreadCount = 0
-    private var traceLoading = false
-    private var tracePower = false
     private var traceWasActive = false
     private var traceThroughMs = 0.0
     private var tracePresents: UInt64 = 0
@@ -141,12 +139,9 @@ final class Telemetry {
         lastPresents = madeira_frame_count(); lastTick = Date(); lastLowFPS = 0; ticks = 0
         lastResources = Self.processResources()
         lastThreadCount = 0
-        let traceMode = winios_load_trace_active()
-        traceLoading = traceMode != 0
-        tracePower = traceMode == 2
         traceWasActive = UIApplication.shared.applicationState == .active
         traceThroughMs = lastResources?.wall_ms ?? ProcessInfo.processInfo.systemUptime * 1000
-        tracePresents = traceLoading ? madeira_shown_frame_count() : 0
+        tracePresents = madeira_shown_frame_count()
         sessionFPS = []; sessionHeat = 0; sessionStart = Date()
         let level = Double(UIDevice.current.batteryLevel)
         startBattery = level >= 0 ? (level, Date()) : nil
@@ -202,6 +197,10 @@ final class Telemetry {
         var s = TelemetrySample()
         s.time = now; s.fps = fps
         let detailWanted = Self.detailWanted
+        // The HUD can start sampling while the Wine worker is still applying
+        // the game's settings. Read its trace mode once per sample.
+        let traceMode = winios_load_trace_active()
+        let tracePower = traceMode == 2
         let resources = Self.processResources()
         let delta = Self.processDelta(previous: lastResources, current: resources)
         lastResources = resources
@@ -252,7 +251,7 @@ final class Telemetry {
             s.topThreadPercent = topCPU
             s.engine = EngineStats.read(from: LogStore.shared.logFileURL)
         }
-        if traceLoading { logLoadTrace(s, resources: resources, delta: delta, compressed: memory.compressed) }
+        if traceMode != 0 { logLoadTrace(s, resources: resources, delta: delta, compressed: memory.compressed, recordPower: tracePower) }
         if PresentTimer.shared.isRunning {
             // With frame generation making pictures, a game frame is more than one picture, and the engine says how fast the game itself draws.
             let (generating, perFrame, gameFPS) = MainActor.assumeIsolated { () -> (Bool, Int, Double?) in
@@ -290,11 +289,8 @@ final class Telemetry {
     }
 
     private func logLoadTrace(_ s: TelemetrySample, resources: porthole_process_resources?,
-                              delta: porthole_process_resources?, compressed: Double?) {
+                              delta: porthole_process_resources?, compressed: Double?, recordPower: Bool) {
         let nowMs = resources?.wall_ms ?? ProcessInfo.processInfo.systemUptime * 1000
-        let shown = madeira_shown_frame_count()
-        let presents = shown >= tracePresents ? shown - tracePresents : 0
-        tracePresents = shown
         let active = UIApplication.shared.applicationState == .active
         if active && traceWasActive {
             let after = traceThroughMs
@@ -309,7 +305,10 @@ final class Telemetry {
         }
         traceThroughMs = max(traceThroughMs, nowMs)
         traceWasActive = active
-        guard tracePower else { return }
+        guard recordPower else { return }
+        let shown = madeira_shown_frame_count()
+        let presents = shown >= tracePresents ? shown - tracePresents : 0
+        tracePresents = shown
         let counters = delta.map {
             String(format: "dt_ms=%.1f cpu_pct=%.1f cpu_W=%.3f",
                    $0.wall_ms, s.cpuPercent, Double($0.energy_nj) / $0.wall_ms / 1e6)

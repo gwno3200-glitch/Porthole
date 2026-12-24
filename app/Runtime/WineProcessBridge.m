@@ -755,6 +755,23 @@ static void madeira_overlay_vcruntime32(NSFileManager *fm, NSString *prefix)
     dprintf(STDERR_FILENO, "[WineProc] Symlinked %d MS VC++ x86 runtime DLLs over i386 builtins (Documents/vcruntime32; MADEIRA_VCREDIST_X86=0 leaves them out)\n", linked);
 }
 
+/* Reuse links to the current bundle and still repair links after reinstall
+ * or when the previous session used a different architecture or overlay. */
+static BOOL madeira_ensure_farm_link(NSFileManager *fm, NSString *dst, NSString *src, int *reused)
+{
+    const char *target = src.fileSystemRepresentation;
+    char current[PATH_MAX];
+    ssize_t n = readlink(dst.fileSystemRepresentation, current, sizeof(current));
+    if (n >= 0 && (size_t)n < sizeof(current) && (size_t)n == strlen(target) &&
+        !memcmp(current, target, (size_t)n))
+    {
+        ++*reused;
+        return YES;
+    }
+    [fm removeItemAtPath:dst error:nil];
+    return [fm createSymbolicLinkAtPath:dst withDestinationPath:src error:nil];
+}
+
 /* C:\windows\syswow64: the i386 farm, the Windows name for this pattern. A
  * 32-bit process's system32 is redirected here, and the unix loader's
  * machine -> directory mapping looks here for the 32-bit ntdll, kernel32 and
@@ -764,19 +781,16 @@ static void madeira_link_syswow64(NSFileManager *fm, NSString *prefix, NSString 
 {
     NSString *farmDir = [prefix stringByAppendingPathComponent:@"drive_c/windows/syswow64"];
     NSString *source = [bundle stringByAppendingPathComponent:@"i386-windows"];
-    int linked = 0;
-
+    int linked = 0, reused = 0;
     [fm createDirectoryAtPath:farmDir withIntermediateDirectories:YES attributes:nil error:nil];
     for (NSString *f in [fm contentsOfDirectoryAtPath:source error:nil])
     {
         if ([f hasPrefix:@"."]) continue;
         NSString *dst = [farmDir stringByAppendingPathComponent:f];
-        [fm removeItemAtPath:dst error:nil];  /* self-heal stale links on reinstall */
-        if ([fm createSymbolicLinkAtPath:dst
-                     withDestinationPath:[source stringByAppendingPathComponent:f] error:nil])
+        if (madeira_ensure_farm_link(fm, dst, [source stringByAppendingPathComponent:f], &reused))
             linked++;
     }
-    dprintf(STDERR_FILENO, "[WineProc] Farm syswow64: %d links -> i386-windows\n", linked);
+    dprintf(STDERR_FILENO, "[WineProc] Farm syswow64: %d links -> i386-windows (%d reused)\n", linked, reused);
 }
 
 /* <system_dir>\wbem: syswow64\wbem from the i386 farm for 32-bit targets,
@@ -1441,7 +1455,8 @@ static int madeira_split_launch_args(const char *input, char *storage, size_t st
 
 static dispatch_source_t g_progname_timer;
 extern void winios_set_desktop_diagnostics(int enabled);
-extern void winios_set_load_trace(int enabled);
+extern void winios_set_load_trace(int mode);
+extern void winios_set_input_diagnostics(int enabled);
 
 static void madeira_restore_session_setting(const char *name, NSString *previous)
 {
@@ -2262,17 +2277,14 @@ static void *wine_process_thread(void *arg) {
             [fm createDirectoryAtPath:sys32Dir withIntermediateDirectories:YES attributes:nil error:nil];
 
             NSArray *dlls = [fm contentsOfDirectoryAtPath:dllSource error:nil];
-            int linked = 0;
+            int linked = 0, reused = 0;
             for (NSString *dll in dlls) {
                 NSString *src = [dllSource stringByAppendingPathComponent:dll];
                 NSString *dst = [sys32Dir stringByAppendingPathComponent:dll];
-                // Remove stale symlinks and re-create (bundle path changes on reinstall)
-                [fm removeItemAtPath:dst error:nil];
-                if ([fm createSymbolicLinkAtPath:dst withDestinationPath:src error:nil])
+                if (madeira_ensure_farm_link(fm, dst, src, &reused))
                     linked++;
             }
-            LOG("Symlinked %d DLLs from %{public}s to %{public}s", linked, bundle_subdir, sys32Dir.UTF8String);
-            dprintf(STDERR_FILENO, "[WineProc] Symlinked %d DLLs from %s -> sys32\n", linked, bundle_subdir);
+            dprintf(STDERR_FILENO, "[WineProc] Farm sys32: %d links -> %s (%d reused)\n", linked, bundle_subdir, reused);
             madeira_link_wbem(fm, prefix, @"system32", dllSource);
 
             // X3 mixed-mode: also link NON-COLLIDING files from the other
@@ -2326,16 +2338,15 @@ static void *wine_process_thread(void *arg) {
                         [NSString stringWithUTF8String:farms[i].arch]];
                     [fm createDirectoryAtPath:farmDir withIntermediateDirectories:YES attributes:nil error:nil];
                     NSArray *files = [fm contentsOfDirectoryAtPath:archSource error:nil];
-                    int farmLinked = 0;
+                    int farmLinked = 0, farmReused = 0;
                     for (NSString *f in files) {
                         NSString *dst = [farmDir stringByAppendingPathComponent:f];
-                        [fm removeItemAtPath:dst error:nil];  // self-heal stale links on reinstall
                         NSString *src = [archSource stringByAppendingPathComponent:f];
-                        if ([fm createSymbolicLinkAtPath:dst withDestinationPath:src error:nil])
+                        if (madeira_ensure_farm_link(fm, dst, src, &farmReused))
                             farmLinked++;
                     }
-                    dprintf(STDERR_FILENO, "[WineProc] Farm %s: %d links -> %s\n",
-                            farms[i].farm, farmLinked, farms[i].arch);
+                    dprintf(STDERR_FILENO, "[WineProc] Farm %s: %d links -> %s (%d reused)\n",
+                            farms[i].farm, farmLinked, farms[i].arch, farmReused);
                 }
             }
 
@@ -2786,6 +2797,8 @@ static void *wine_process_thread(void *arg) {
         BOOL fullTrace = loadTrace && !strcmp(loadTrace, "1");
         BOOL timing = loadTrace && !strcmp(loadTrace, "timing");
         winios_set_load_trace(fullTrace ? 2 : timing ? 1 : 0);
+        const char *inputDiagnostics = getenv("PORTHOLE_INPUT_DIAGNOSTICS");
+        winios_set_input_diagnostics(inputDiagnostics && !strcmp(inputDiagnostics, "1"));
         BOOL tracePower = fullTrace && !getenv("MADEIRA_POWER_PROBE");
         if (tracePower) setenv("MADEIRA_POWER_PROBE", "1", 0);
         LOG("Calling __wine_main...");
@@ -2847,6 +2860,7 @@ static void *wine_process_thread(void *arg) {
         madeira_restore_session_setting("MADEIRA_WG_64BIT", previous_media64_setting);
         winios_set_desktop_diagnostics(0);
         winios_set_load_trace(0);
+        winios_set_input_diagnostics(0);
         if (defaultWarmerSweep) unsetenv("MADEIRA_WARMER_SWEEP_CYCLES");
         if (defaultNativeEco) unsetenv("MADEIRA_ECO_NATIVE");
         if (tracePower) unsetenv("MADEIRA_POWER_PROBE");

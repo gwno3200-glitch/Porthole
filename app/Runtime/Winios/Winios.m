@@ -904,6 +904,11 @@ static _Atomic unsigned int g_text_generation;
 /* One consumer owns delivery order across concurrent Wine event pumps. */
 static pthread_mutex_t g_input_drain_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_load_trace;
+static _Atomic int g_input_diagnostics;
+
+void winios_set_input_diagnostics(int enabled) {
+    atomic_store_explicit(&g_input_diagnostics, enabled, memory_order_relaxed);
+}
 
 void winios_set_load_trace(int mode) {
     atomic_store_explicit(&g_load_trace, mode, memory_order_relaxed);
@@ -964,22 +969,25 @@ static void winios_game_cursor_touch(int x, int y);   /* cursor section, below *
  * 1024×768 logical surface inside winios_pProcessEvents to match
  * what DXMT swapchains use. */
 void winios_post_touch_down(int x, int y) {
-    fprintf(stderr, "[winios] post_touch_down x=%d y=%d\n", x, y); fflush(stderr);
+    if (atomic_load_explicit(&g_input_diagnostics, memory_order_relaxed))
+        fprintf(stderr, "[winios] post_touch_down x=%d y=%d\n", x, y);
     winios_q_push_ev(WINIOS_EV_MOUSE, x, y, MOUSEEVENTF_MOVE | MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE, 0);
     winios_game_cursor_touch(x, y);
 }
 
 void winios_post_touch_move(int x, int y) {
-    static unsigned cnt;
-    if ((cnt++ % 30) == 0) {
-        fprintf(stderr, "[winios] post_touch_move x=%d y=%d (n=%u)\n", x, y, cnt); fflush(stderr);
+    if (atomic_load_explicit(&g_input_diagnostics, memory_order_relaxed)) {
+        static _Atomic unsigned count;
+        unsigned n = atomic_fetch_add_explicit(&count, 1, memory_order_relaxed);
+        if (n % 30 == 0) fprintf(stderr, "[winios] post_touch_move x=%d y=%d (n=%u)\n", x, y, n + 1);
     }
     winios_q_push_ev(WINIOS_EV_MOUSE, x, y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0);
     winios_game_cursor_touch(x, y);
 }
 
 void winios_post_touch_up(int x, int y) {
-    fprintf(stderr, "[winios] post_touch_up x=%d y=%d\n", x, y); fflush(stderr);
+    if (atomic_load_explicit(&g_input_diagnostics, memory_order_relaxed))
+        fprintf(stderr, "[winios] post_touch_up x=%d y=%d\n", x, y);
     winios_q_push_ev(WINIOS_EV_MOUSE, x, y, MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE, 0);
     winios_game_cursor_touch(x, y);
 }
@@ -1019,9 +1027,8 @@ static BOOL winios_drain_input(void) {
             drained = TRUE;
             continue; /* Clipboard contents must not enter the input log. */
         }
-        if (e.type != WINIOS_EV_KEY) {
-            fprintf(stderr, "[winios] drain type=%u x=%d y=%d flags=0x%x\n", e.type, e.x, e.y, e.flags); fflush(stderr);
-        }
+        if (e.type != WINIOS_EV_KEY && atomic_load_explicit(&g_input_diagnostics, memory_order_relaxed))
+            fprintf(stderr, "[winios] drain type=%u x=%d y=%d flags=0x%x\n", e.type, e.x, e.y, e.flags);
         if (winios_load_trace_active()) {
             const char *action = NULL;
             if (e.type == WINIOS_EV_KEY && (e.flags & KEYEVENTF_KEYUP)) action = "key-up";
