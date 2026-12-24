@@ -73,6 +73,9 @@ enum EngineOptions {
             EngineOption(key: "env.MADEIRA_PROBES", title: "CPU diagnostics", symbol: "waveform.path.ecg",
                          info: "CPU counters stay on by default. Detailed profiling samples game threads and periodically dumps desktop window trees and stacks. It can add stutter. Applies to the next start.",
                          choices: [("", "Default (counters only)"), ("1", "Detailed profiling"), ("0", "Off")]),
+            EngineOption(key: "env.PORTHOLE_LOAD_TRACE", title: "Loading and power trace", symbol: "chart.xyaxis.line",
+                         info: "Logs one-second resource counters, gaps between game presents and power readings the device makes available. Enable for a comparison run, then restart Porthole.",
+                         choices: [("", "Off"), ("1", "Record")]),
         ]),
         EngineOptionGroup(title: "Memory", options: [
             EngineOption(key: "totalphys", title: "Memory reported to games", symbol: "gauge.with.dots.needle.33percent",

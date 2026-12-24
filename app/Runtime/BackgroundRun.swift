@@ -32,7 +32,7 @@ import UserNotifications
 //
 // It stops on its own, and then iOS suspends Madeira as before:
 //   `background-run` minutes after Madeira left the screen while a game runs
-//   (default 10; 0 = never keep a game running), and
+//   (default 0; iOS's short grace period), and
 //   `background-download` minutes for a download (default 60; 0 = never).
 // Both are madeira.cfg keys; a game's own config can set background-run and
 // background-sound. With
@@ -99,8 +99,8 @@ import UserNotifications
     func start() {
         guard !started else { return }
         started = true
-        // No command buffer leaves a game thread while Madeira is away (Winios/MetalBackgroundGate.m).
-        if MadeiraConfig.get("background-gpu-gate") != "0", Self.gameMinutes > 0 {
+        // iOS can refuse Metal submissions during its short grace period too.
+        if MadeiraConfig.get("background-gpu-gate") != "0" {
             log("Metal background gate: \(madeira_metal_gate_install()) command buffer class(es)")
         }
         let nc = NotificationCenter.default

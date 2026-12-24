@@ -40,6 +40,7 @@
 #include "Winios.h"
 #include "VulkanLayerGeometry.h"
 
+
 /* csops syscall — CS_DEBUGGED is the flag StikDebug JIT rides on. Declared by
  * hand for the same reason JITAllocator.c does: <sys/codesign.h> is not in the
  * iOS SDK's public headers. */
@@ -902,6 +903,15 @@ static struct {
 static _Atomic unsigned int g_text_generation;
 /* One consumer owns delivery order across concurrent Wine event pumps. */
 static pthread_mutex_t g_input_drain_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_load_trace;
+
+void winios_set_load_trace(int enabled) {
+    atomic_store_explicit(&g_load_trace, enabled, memory_order_relaxed);
+}
+
+int winios_load_trace_active(void) {
+    return atomic_load_explicit(&g_load_trace, memory_order_relaxed);
+}
 static double g_text_ready_at;
 static unsigned int g_text_paced_generation;
 
@@ -1011,6 +1021,13 @@ static BOOL winios_drain_input(void) {
         }
         if (e.type != WINIOS_EV_KEY) {
             fprintf(stderr, "[winios] drain type=%u x=%d y=%d flags=0x%x\n", e.type, e.x, e.y, e.flags); fflush(stderr);
+        }
+        if (winios_load_trace_active()) {
+            const char *action = NULL;
+            if (e.type == WINIOS_EV_KEY && (e.flags & KEYEVENTF_KEYUP)) action = "key-up";
+            if (e.type == WINIOS_EV_MOUSE && (e.flags & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP))) action = "click-up";
+            if (action) dprintf(STDERR_FILENO, "[load-input] uptime_ms=%.3f dispatch=%s\n",
+                                (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6, action);
         }
         if (e.type == WINIOS_EV_KEY)
             winios_drv_post_key((unsigned short)e.x, e.flags);
@@ -1796,6 +1813,27 @@ int madeira_frame_times_us(uint32_t *out, int max, uint32_t window_ms, uint32_t 
     }
     os_unfair_lock_unlock(&g_frame_lock);
     for (int a = 0, b = n - 1; a < b; a++, b--) { uint32_t s = out[a]; out[a] = out[b]; out[b] = s; }
+    return n;
+}
+
+/* Report completed gaps for the last visible layer. The same layer's earlier
+ * mark can predate the last sample: that is how a long gap survives polling. */
+int madeira_frame_gaps(struct madeira_frame_gap *out, int max, double after_ms) {
+    int n = 0;
+    os_unfair_lock_lock(&g_frame_lock);
+    unsigned long long head = g_frame_head, newer = 0;
+    unsigned long long depth = MIN(head, MADEIRA_FRAME_RING);
+    uintptr_t key = head ? g_frame_ring[(head - 1) % MADEIRA_FRAME_RING].key : 0;
+    for (unsigned long long back = 1; back <= depth && n < max; back++) {
+        unsigned slot = (unsigned)((head - back) % MADEIRA_FRAME_RING);
+        if (g_frame_ring[slot].key != key) continue;
+        unsigned long long t = g_frame_ring[slot].ns;
+        if (newer && (double)newer / 1e6 <= after_ms) break;
+        if (newer && newer - t >= 500000000ULL)
+            out[n++] = (struct madeira_frame_gap){(double)t / 1e6, (double)newer / 1e6};
+        newer = t;
+    }
+    os_unfair_lock_unlock(&g_frame_lock);
     return n;
 }
 

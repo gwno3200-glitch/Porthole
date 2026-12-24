@@ -27,6 +27,7 @@
 #import <objc/runtime.h>
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -34,7 +35,7 @@
 
 static pthread_mutex_t mbg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mbg_cond = PTHREAD_COND_INITIALIZER;
-static int mbg_inactive;
+static _Atomic int mbg_inactive;
 static unsigned mbg_logged;
 
 static Class mbg_class[MBG_CLASSES];
@@ -43,20 +44,21 @@ static int mbg_count;
 
 static void mbg_set(int inactive) {
     pthread_mutex_lock(&mbg_lock);
-    mbg_inactive = inactive;
-    pthread_cond_broadcast(&mbg_cond);
+    atomic_store_explicit(&mbg_inactive, inactive, memory_order_release);
+    if (!inactive) pthread_cond_broadcast(&mbg_cond);
     pthread_mutex_unlock(&mbg_lock);
 }
 
 static void mbg_wait(void) {
     pthread_mutex_lock(&mbg_lock);
-    if (mbg_inactive) {
+    if (atomic_load_explicit(&mbg_inactive, memory_order_relaxed)) {
         struct timespec t0, t1;
         int log = mbg_logged < 32;
         if (log) mbg_logged++;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         if (log) fprintf(stderr, "[metal-bg] app inactive: a command buffer waits until Madeira is active again\n");
-        while (mbg_inactive) pthread_cond_wait(&mbg_cond, &mbg_lock);
+        while (atomic_load_explicit(&mbg_inactive, memory_order_relaxed))
+            pthread_cond_wait(&mbg_cond, &mbg_lock);
         clock_gettime(CLOCK_MONOTONIC, &t1);
         if (log) fprintf(stderr, "[metal-bg] app active: committed after %.1f s\n",
                          (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9);
@@ -70,7 +72,8 @@ static void mbg_commit(id self, SEL cmd) {
     for (Class c = object_getClass(self); c && !orig; c = class_getSuperclass(c))
         for (int i = 0; i < mbg_count; i++)
             if (mbg_class[i] == c) { orig = mbg_orig[i]; break; }
-    if (![NSThread isMainThread]) mbg_wait();
+    if (atomic_load_explicit(&mbg_inactive, memory_order_acquire) && ![NSThread isMainThread])
+        mbg_wait();
     if (orig) ((void (*)(id, SEL))orig)(self, cmd);
 }
 

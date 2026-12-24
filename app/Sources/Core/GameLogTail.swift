@@ -12,16 +12,21 @@ enum GameLogTail {
     private static let queue = DispatchQueue(label: "porthole.gamelog", qos: .utility)
 
     private final class State: @unchecked Sendable {
-        var started = Date(), offsets: [String: UInt64] = [:], lines = 0, announced = Set<String>()
+        let started = Date()
+        let trace: Bool
+        var nextDiscovery = 0.0, files = Set<URL>()
+        var offsets: [URL: UInt64] = [:], lines = 0, announced = Set<URL>()
+        init(trace: Bool = false) { self.trace = trace }
     }
 
     static func begin() {
         guard timer == nil, EngineOptions.value("env.PORTHOLE_GAME_LOG") != "0" else { return }
-        let st = State()
+        let st = State(trace: EngineOptions.value("env.PORTHOLE_LOAD_TRACE") == "1")
         state = st
         let root = AppModel.driveC.appendingPathComponent("users")
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + 5, repeating: 5)
+        let poll = st.trace ? 1 : 5
+        t.schedule(deadline: .now() + .seconds(poll), repeating: .seconds(poll), leeway: .milliseconds(150))
         t.setEventHandler { Self.tick(st, root: root) }
         timer = t
         t.resume()
@@ -30,38 +35,64 @@ enum GameLogTail {
     static func end() {
         timer?.cancel(); timer = nil
         let st = state
-        queue.async { Self.tick(st, root: AppModel.driveC.appendingPathComponent("users")) }   // the last words
+        queue.async { Self.tick(st, root: AppModel.driveC.appendingPathComponent("users"), finishing: true) }
     }
 
-    nonisolated private static func tick(_ st: State, root: URL) {
-        guard st.lines < 1500 else { return }
+    nonisolated private static func discover(_ st: State, root: URL) {
         let fm = FileManager.default
-        guard let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey], options: [.skipsHiddenFiles]) else { return }
-        var found: [URL] = []
+        guard let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) else { return }
+        let rootDepth = root.pathComponents.count
         for case let url as URL in walk {
-            if url.pathComponents.count - root.pathComponents.count > 7 { walk.skipDescendants(); continue }
+            if url.pathComponents.count - rootDepth > 7 { walk.skipDescendants(); continue }
             let n = url.lastPathComponent
             guard n == "Player.log" || n == "output_log.txt" else { continue }
-            if let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, d >= st.started.addingTimeInterval(-2) { found.append(url) }
+            if let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               d >= st.started.addingTimeInterval(-2) { st.files.insert(url) }
         }
-        for url in found {
+    }
+
+    nonisolated private static func tick(_ st: State, root: URL, finishing: Bool = false) {
+        guard st.lines < 1500 || st.trace else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if finishing || now >= st.nextDiscovery {
+            discover(st, root: root)
+            st.nextDiscovery = now + (st.files.isEmpty ? 5 : 30)
+        }
+        for url in st.files.sorted(by: { $0.path < $1.path }) {
             guard let h = try? FileHandle(forReadingFrom: url) else { continue }
             defer { try? h.close() }
-            let size = (try? h.seekToEnd()) ?? 0
-            var off = st.offsets[url.path] ?? 0
-            if size < off { off = 0 }
-            if size - off > 65536 { off = size - 65536 }   // far behind: keep the newest part
+            guard let size = try? h.seekToEnd() else { continue }
+            var off = st.offsets[url] ?? 0
+            if size < off { off = 0; st.offsets[url] = 0 }
+            let clipped = size - off > 65536
+            if clipped { off = size - 65536 }
             guard size > off, (try? h.seek(toOffset: off)) != nil, let data = try? h.read(upToCount: Int(size - off)) else { continue }
-            st.offsets[url.path] = size
-            let text = String(decoding: data, as: UTF8.self)
+            let receivedMs = ProcessInfo.processInfo.systemUptime * 1000
+            let mtime = st.trace ? (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate : nil
+            guard !data.isEmpty else { continue }
+            let range: Range<Data.Index>
+            if finishing { range = data.startIndex..<data.endIndex }
+            else if let newline = data.lastIndex(of: 0x0a) { range = data.startIndex..<(newline + 1) }
+            else { continue }     // leave a partial line for the next read
+            st.offsets[url] = off + UInt64(range.count)
+            let batch = data[range]
+            let complete = clipped ? batch.drop(while: { $0 != 0x0a }) : batch
             var out: [String] = []
-            if st.announced.insert(url.path).inserted { out.append("[game-log] following \(url.lastPathComponent)") }
-            for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                st.lines += 1
-                if st.lines > 1500 { out.append("[game-log] stopping: 1,500 lines this session"); break }
-                out.append("[game-log] " + String(raw.prefix(400)).trimmingCharacters(in: .whitespacesAndNewlines))
+            if st.announced.insert(url).inserted { out.append("[game-log] following \(url.lastPathComponent)") }
+            for raw in complete.split(separator: 0x0a) {
+                let line = String(String(decoding: raw, as: UTF8.self).prefix(400)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if st.lines < 1500 {
+                    st.lines += 1
+                    out.append("[game-log] " + line)
+                    if st.lines == 1500 { out.append("[game-log] reached the 1,500-line limit") }
+                } else if !st.trace { break }
+                if st.trace && (line.hasPrefix("Unloading ") || line.hasPrefix("Total: ") && line.contains("MarkObjects:")) {
+                    let write = mtime.map { String(format: "%.3f", $0.timeIntervalSince1970) } ?? "unavailable"
+                    let read = String(format: "%.3f", receivedMs)
+                    out.append("[asset-log] observed_uptime_ms=\(read) file_last_write_unix_s=\(write) \(line)")
+                }
             }
-            if !out.isEmpty { Task { @MainActor in out.forEach { LogStore.shared.log($0) } } }
+            if !out.isEmpty { Task { @MainActor [out] in out.forEach { LogStore.shared.log($0) } } }
         }
     }
 }

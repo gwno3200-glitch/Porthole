@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Porthole authors. See LICENSE.
 #ifndef SAMPLE_PROFILER_H
 #define SAMPLE_PROFILER_H
+#include <stdint.h>
 
 /// A sampling profiler for the whole process (the game's threads, the engine's and the in-process wineserver): for a few seconds it looks, `hz` times a second, at
 /// every thread that is running and notes where it is. The result goes to `logger` as lines, most-used places first, per thread.
@@ -14,6 +15,11 @@ int sample_profiler_status(double *elapsed, double *length);
 /// The process's performance-core time and cycles so far, for the clock the fast cores run at (cycles / time): `p_ms` is the time the process spent on fast cores,
 /// `p_cycles` the cycles it ran there, `wall_ms` the monotonic clock. Returns 0 when the system gave the numbers.
 int cpu_clock_sample(double *p_ms, double *p_cycles, double *wall_ms, double *all_ms, double *energy_nj);
+struct porthole_process_resources {
+    double wall_ms, cpu_ms;
+    uint64_t energy_nj, disk_read_bytes, page_ins;
+};
+int porthole_read_process_resources(struct porthole_process_resources *out);
 /// Highest kernel latency/throughput tiers for the process; the two return codes are written for the log.
 int sched_hint_task_qos(int *kr_latency, int *kr_throughput);
 

@@ -682,6 +682,19 @@ int sample_profiler_start(double seconds, int hz, void (*logger)(const char *lin
 // proc_pid_rusage is in libproc, whose header the iOS SDK does not ship; the engine uses it the same way.
 extern int proc_pid_rusage(int pid, int flavor, void *buffer);
 
+int porthole_read_process_resources(struct porthole_process_resources *out) {
+    struct rusage_info_v6 ru = {0};
+    if (proc_pid_rusage(getpid(), 6, &ru) != 0) return 1;
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    out->wall_ms = (double)mach_absolute_time() * tb.numer / tb.denom / 1e6;
+    out->cpu_ms = (double)(ru.ri_user_time + ru.ri_system_time) * tb.numer / tb.denom / 1e6;
+    out->energy_nj = ru.ri_energy_nj;
+    out->disk_read_bytes = ru.ri_diskio_bytesread;
+    out->page_ins = ru.ri_pageins;
+    return 0;
+}
+
 int cpu_clock_sample(double *p_ms, double *p_cycles, double *wall_ms, double *all_ms, double *energy_nj) {
     struct rusage_info_v6 ru;
     memset(&ru, 0, sizeof ru);

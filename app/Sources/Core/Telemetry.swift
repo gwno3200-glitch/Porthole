@@ -104,6 +104,13 @@ final class Telemetry {
     private var timer: Timer?
     private var lastPresents: UInt64 = 0
     private var lastTick = Date()
+    private var lastResources: porthole_process_resources?
+    private var lastThreadCount = 0
+    private var traceLoading = false
+    private var traceWasActive = false
+    private var traceThroughMs = 0.0
+    private var tracePresents: UInt64 = 0
+    private var frameGaps = [madeira_frame_gap](repeating: madeira_frame_gap(), count: 32)
     private var frameIntervals = [UInt32](repeating: 0, count: 2048)
     private var lastLowFPS = 0.0
     private var ticks = 0
@@ -115,8 +122,8 @@ final class Telemetry {
     var onCheckpoint: ((CompatSessionStats) -> Void)?
     private var startBattery: (level: Double, time: Date)?
     private let device = MTLCreateSystemDefaultDevice()
-    /// The HUD sets this while the full readout is on: the GPU's busy time is only measured then (it adds a handler to every command buffer).
-    static var detailWanted = false { didSet { if !detailWanted && oldValue { madeira_gpu_meter_enable(0) } } }
+    /// The full HUD and the opt-in trace use GPU completion handlers.
+    static var detailWanted = false
     private var gpuMeterOn = false, lastGPUBusy = 0.0, lastGPUBuffers: UInt64 = 0
     private let csvURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("telemetry.csv")
     // Memory over the session, for the `[mem-summary]` line and the pressure log (0.50.120).
@@ -131,6 +138,12 @@ final class Telemetry {
         Task { @MainActor in CPUClampMonitor.shared.start() }
         UIDevice.current.isBatteryMonitoringEnabled = true
         lastPresents = madeira_frame_count(); lastTick = Date(); lastLowFPS = 0; ticks = 0
+        lastResources = Self.processResources()
+        lastThreadCount = 0
+        traceLoading = winios_load_trace_active() != 0
+        traceWasActive = UIApplication.shared.applicationState == .active
+        traceThroughMs = lastResources?.wall_ms ?? ProcessInfo.processInfo.systemUptime * 1000
+        tracePresents = traceLoading ? madeira_shown_frame_count() : 0
         sessionFPS = []; sessionHeat = 0; sessionStart = Date()
         let level = Double(UIDevice.current.batteryLevel)
         startBattery = level >= 0 ? (level, Date()) : nil
@@ -185,13 +198,25 @@ final class Telemetry {
         lastPresents = presents; lastTick = now
         var s = TelemetrySample()
         s.time = now; s.fps = fps
-        let cpu = Self.cpu()
-        s.cpuPercent = cpu.percent; s.threads = cpu.threads
         let detailWanted = Self.detailWanted
+        let resources = Self.processResources()
+        let delta = Self.processDelta(previous: lastResources, current: resources)
+        lastResources = resources
+        let needsThreadUsage = detailWanted || delta == nil
+        var threadCPU: Double?, topCPU: Double?
+        if needsThreadUsage || ticks % 15 == 0 {
+            let cpu = Self.threads(measureUsage: needsThreadUsage)
+            lastThreadCount = cpu.count
+            threadCPU = cpu.total
+            topCPU = cpu.busiest
+        }
+        s.cpuPercent = delta.map { 100 * $0.cpu_ms / $0.wall_ms } ?? threadCPU ?? 0
+        s.threads = lastThreadCount
         let logPacing = (ticks + 1) % 15 == 0
         if detailWanted || logPacing { measureFramePacing(log: logPacing) }
         s.lowFPS = lastLowFPS
-        s.footprintMB = Self.footprintMB()
+        let memory = Self.memory()
+        s.footprintMB = memory.footprint
         s.availableMB = Double(os_proc_available_memory()) / 1_048_576
         s.gpuMB = Double(device?.currentAllocatedSize ?? 0) / 1_048_576
         let power = PowerManager.shared
@@ -205,7 +230,7 @@ final class Telemetry {
                 s.drainPerHour = (start.level - level) * 100 / (now.timeIntervalSince(start.time) / 3600)
             }
         }
-        if detailWanted {
+        if detailWanted || traceLoading {
             if !gpuMeterOn { madeira_gpu_meter_enable(1); gpuMeterOn = true; lastGPUBusy = madeira_gpu_meter_busy_seconds(); lastGPUBuffers = madeira_gpu_meter_cmdbufs() }
             else {
                 let busy = madeira_gpu_meter_busy_seconds(), buffers = madeira_gpu_meter_cmdbufs()
@@ -216,12 +241,15 @@ final class Telemetry {
                 }
                 lastGPUBusy = busy; lastGPUBuffers = buffers
             }
-            s.topThreadPercent = cpu.busiest
-            s.engine = EngineStats.read(from: LogStore.shared.logFileURL)
         } else if gpuMeterOn {
             madeira_gpu_meter_enable(0)
             gpuMeterOn = false
         }
+        if detailWanted {
+            s.topThreadPercent = topCPU
+            s.engine = EngineStats.read(from: LogStore.shared.logFileURL)
+        }
+        if traceLoading { logLoadTrace(s, resources: resources, delta: delta, compressed: memory.compressed) }
         if PresentTimer.shared.isRunning {
             // With frame generation making pictures, a game frame is more than one picture, and the engine says how fast the game itself draws.
             let (generating, perFrame, gameFPS) = MainActor.assumeIsolated { () -> (Bool, Int, Double?) in
@@ -256,6 +284,63 @@ final class Telemetry {
         if ticks % 60 == 0 { LogStore.shared.log(memorySummaryText()) }
         if ticks % 15 == 0 { LogStore.shared.log("[telemetry] " + s.compact + String(format: " | free %.0f MB | gpu %.0f MB | %@", s.availableMB, s.gpuMB, s.mode)) }
         onSample?(s)
+    }
+
+    private func logLoadTrace(_ s: TelemetrySample, resources: porthole_process_resources?,
+                              delta: porthole_process_resources?, compressed: Double?) {
+        let nowMs = resources?.wall_ms ?? ProcessInfo.processInfo.systemUptime * 1000
+        let shown = madeira_shown_frame_count()
+        let presents = shown >= tracePresents ? shown - tracePresents : 0
+        tracePresents = shown
+        let active = UIApplication.shared.applicationState == .active
+        if active && traceWasActive {
+            let after = traceThroughMs
+            let count = Int(frameGaps.withUnsafeMutableBufferPointer {
+                madeira_frame_gaps($0.baseAddress, Int32($0.count), after)
+            })
+            for gap in frameGaps.prefix(count).reversed() {
+                LogStore.shared.log(String(format: "[present-gap] start_ms=%.3f end_ms=%.3f duration_ms=%.3f (last visible layer)",
+                                           gap.start_ms, gap.end_ms, gap.end_ms - gap.start_ms))
+            }
+            if count > 0 { traceThroughMs = max(traceThroughMs, frameGaps[0].end_ms) }
+        }
+        traceThroughMs = max(traceThroughMs, nowMs)
+        traceWasActive = active
+        let counters = delta.map {
+            String(format: "dt_ms=%.1f cpu_pct=%.1f cpu_W=%.3f",
+                   $0.wall_ms, s.cpuPercent, Double($0.energy_nj) / $0.wall_ms / 1e6)
+                + " read_B=\($0.disk_read_bytes) page_ins=\($0.page_ins)"
+        } ?? "process_counters=unavailable"
+        let gpu = s.gpuBusyPercent.map { String(format: "%.1f", $0) } ?? "unavailable"
+        let battery = s.battery.map { String(format: "%.1f", $0 * 100) } ?? "unavailable"
+        let batteryState: String
+        switch UIDevice.current.batteryState {
+        case .unplugged: batteryState = "unplugged"
+        case .charging: batteryState = "charging"
+        case .full: batteryState = "full"
+        default: batteryState = "unknown"
+        }
+        let compressedMB = compressed.map { String(format: "%.1f", $0) } ?? "unavailable"
+        let frame = String(format: "uptime_ms=%.3f app_mb=%.1f", nowMs, s.footprintMB)
+        LogStore.shared.log("[load-trace] \(frame) active=\(active ? 1 : 0) \(counters) presents=\(presents) gpu_busy_pct=\(gpu)"
+                            + " compressed_mb=\(compressedMB) thermal=\(s.thermal) battery_pct=\(battery) power=\(batteryState)")
+    }
+
+    private static func processResources() -> porthole_process_resources? {
+        var reading = porthole_process_resources()
+        return porthole_read_process_resources(&reading) == 0 ? reading : nil
+    }
+
+    private static func processDelta(previous: porthole_process_resources?, current: porthole_process_resources?) -> porthole_process_resources? {
+        guard let p = previous, var c = current,
+              c.wall_ms > p.wall_ms, c.cpu_ms >= p.cpu_ms, c.energy_nj >= p.energy_nj,
+              c.disk_read_bytes >= p.disk_read_bytes, c.page_ins >= p.page_ins else { return nil }
+        c.wall_ms -= p.wall_ms
+        c.cpu_ms -= p.cpu_ms
+        c.energy_nj -= p.energy_nj
+        c.disk_read_bytes -= p.disk_read_bytes
+        c.page_ins -= p.page_ins
+        return c
     }
 
     private func measureFramePacing(log: Bool) {
@@ -328,24 +413,28 @@ final class Telemetry {
 
     // MARK: Measurements
 
-    private static func footprintMB() -> Double {
+    private static func footprintMB() -> Double { memory().footprint }
+
+    private static func memory() -> (footprint: Double, compressed: Double?) {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
         }
-        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+        guard kr == KERN_SUCCESS else { return (0, nil) }
+        return (Double(info.phys_footprint) / 1_048_576, Double(info.compressed) / 1_048_576)
     }
 
-    private static func cpu() -> (percent: Double, threads: Int, busiest: Double?) {
+    private static func threads(measureUsage: Bool) -> (total: Double?, count: Int, busiest: Double?) {
         var list: thread_act_array_t?
         var count: mach_msg_type_number_t = 0
-        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return (0, 0, nil) }
+        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return (nil, 0, nil) }
         defer { vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)), vm_size_t(Int(count) * MemoryLayout<thread_t>.stride)) }
         var total = 0.0, top = 0.0
         for index in 0..<Int(count) {
             let thread = list[index]
             defer { mach_port_deallocate(mach_task_self_, thread) }
+            guard measureUsage else { continue }
             var info = thread_basic_info()
             var size = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
             let kr = withUnsafeMutablePointer(to: &info) {
@@ -357,7 +446,7 @@ final class Telemetry {
                 top = max(top, percent)
             }
         }
-        return (total, Int(count), top)
+        return (measureUsage ? total : nil, Int(count), measureUsage ? top : nil)
     }
 
     // MARK: CSV

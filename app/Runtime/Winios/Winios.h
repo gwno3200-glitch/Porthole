@@ -131,6 +131,13 @@ void winios_window_census_enable(int on);
 /* Main thread. Copies up to `max` entries; returns how many were copied. */
 int winios_window_census(struct winios_census_window *out, int max);
 
+struct madeira_frame_gap {
+    double start_ms, end_ms;
+};
+int madeira_frame_gaps(struct madeira_frame_gap *out, int max, double after_ms);
+void winios_set_load_trace(int enabled);
+int winios_load_trace_active(void);
+
 #ifdef __cplusplus
 }
 #endif
