@@ -73,6 +73,12 @@ enum EngineOptions {
             EngineOption(key: "env.MADEIRA_PROBES", title: "CPU diagnostics", symbol: "waveform.path.ecg",
                          info: "CPU counters stay on by default. Detailed profiling samples game threads and periodically dumps desktop window trees and stacks. It can add stutter. Applies to the next start.",
                          choices: [("", "Default (counters only)"), ("1", "Detailed profiling"), ("0", "Off")]),
+            EngineOption(key: "env.MADEIRA_TLS_X64", title: "Fast x64 thread-local storage reads", symbol: "cpu",
+                         info: "Use Wine's x64 path for ordinary TLS slots. The game default enables it for Library of Ruina. Applies to the next start.",
+                         choices: [("", "Game default"), ("0", "Off"), ("1", "On")]),
+            EngineOption(key: "env.MADEIRA_CS_X64", title: "Fast x64 critical sections", symbol: "cpu",
+                         info: "Keep uncontended and recursive critical sections in translated code. Waiting still uses Wine. The game default enables it for Library of Ruina. Applies to the next start.",
+                         choices: [("", "Game default"), ("0", "Off"), ("1", "On")]),
             EngineOption(key: "env.PORTHOLE_LOAD_TRACE", title: "Loading and power trace", symbol: "chart.xyaxis.line",
                          info: "Logs one-second resource counters, gaps between game presents and power readings the device makes available. Enable for a comparison run, then restart Porthole.",
                          choices: [("", "Off"), ("1", "Record")]),
@@ -356,6 +362,12 @@ enum EngineLaunch {
             if !routeLines.isEmpty { own = routeLines.joined(separator: "\n") + (own.isEmpty ? "" : "\n" + own); LogStore.shared.log("[engine] graphics route for this game: " + routeLines.joined(separator: ", ")) }
             // A known game's own lines (GameFixes), first: the person's text wins where both set a key. The app reads some of them before the runtime starts.
             if let fix = GameFixes.fix(forSteamAppID: game.dockAppID ?? game.steamAppID), !fix.configLines.isEmpty { own = fix.configLines.joined(separator: "\n") + (own.isEmpty ? "" : "\n" + own) }
+            if GameFixes.prefersX64WinAPIFastPaths(steamAppID: game.dockAppID ?? game.steamAppID, executable: game.exe) {
+                let defaults = ["env.MADEIRA_TLS_X64", "env.MADEIRA_CS_X64"].filter { MadeiraConfig.get($0) == nil }
+                if !defaults.isEmpty {
+                    own = (defaults.map { "\($0) = 1" } + [own]).joined(separator: "\n")
+                }
+            }
             // A Unity game with Rewired's Windows.Gaming.Input plugin sees no controller unless the host pads are also gamepads (see GameFixes.usesRewiredWindowsGamingInput).
             if GameFixes.usesRewiredWindowsGamingInput(program: AppModel.unixURL(forWindows: game.exe)), !own.contains("MADEIRA_WGI_HOST_PADS") {
                 own = "env.MADEIRA_WGI_HOST_PADS = 1" + (own.isEmpty ? "" : "\n" + own)

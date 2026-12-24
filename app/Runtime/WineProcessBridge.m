@@ -1463,6 +1463,10 @@ static void *wine_process_thread(void *arg) {
         NSString *previous_probes_setting = probes_setting ? @(probes_setting) : nil;
         const char *trace_setting = getenv("PORTHOLE_LOAD_TRACE");
         NSString *previous_trace_setting = trace_setting ? @(trace_setting) : nil;
+        const char *tls_x64_setting = getenv("MADEIRA_TLS_X64");
+        NSString *previous_tls_x64 = tls_x64_setting ? @(tls_x64_setting) : nil;
+        const char *cs_x64_setting = getenv("MADEIRA_CS_X64");
+        NSString *previous_cs_x64 = cs_x64_setting ? @(cs_x64_setting) : nil;
         /* The packed runtime starts its thread-suspending profilers even in
          * quiet mode. Keep the CPU counters, and make the profilers opt-in. */
         setenv("MADEIRA_PROBES", "light", 0);
@@ -2631,6 +2635,8 @@ static void *wine_process_thread(void *arg) {
             madeira_restore_session_setting("MADEIRA_WG_64BIT", previous_media64_setting);
             madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
             madeira_restore_session_setting("PORTHOLE_LOAD_TRACE", previous_trace_setting);
+            madeira_restore_session_setting("MADEIRA_TLS_X64", previous_tls_x64);
+            madeira_restore_session_setting("MADEIRA_CS_X64", previous_cs_x64);
             g_wine_running = 0;
             wineserver_stop();
             return NULL;
@@ -2690,6 +2696,8 @@ static void *wine_process_thread(void *arg) {
                 madeira_restore_session_setting("MADEIRA_WG_64BIT", previous_media64_setting);
                 madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
                 madeira_restore_session_setting("PORTHOLE_LOAD_TRACE", previous_trace_setting);
+                madeira_restore_session_setting("MADEIRA_TLS_X64", previous_tls_x64);
+                madeira_restore_session_setting("MADEIRA_CS_X64", previous_cs_x64);
                 g_wine_running = 0;
                 wineserver_stop();
                 return NULL;
@@ -2833,6 +2841,8 @@ static void *wine_process_thread(void *arg) {
         if (tracePower) unsetenv("MADEIRA_POWER_PROBE");
         madeira_restore_session_setting("MADEIRA_PROBES", previous_probes_setting);
         madeira_restore_session_setting("PORTHOLE_LOAD_TRACE", previous_trace_setting);
+        madeira_restore_session_setting("MADEIRA_TLS_X64", previous_tls_x64);
+        madeira_restore_session_setting("MADEIRA_CS_X64", previous_cs_x64);
         g_wine_running = 0;
         /* ml1184: these belong to the launch that just ended; a later session in this app
          * run gets its own from its game, or madeira.cfg's. */

@@ -23,7 +23,7 @@ enum LogThinner {
     /// Kinds that are always kept whole: what the app writes about itself, and the measurements the developer reads.
     private static let alwaysTags: Set<UInt64> = Set([
         "xp", "guest-log", "lsfg", "telemetry", "mem-pressure", "gpu-perf", "FRAME_STATS", "PRESENT_GAP", "pso-warm", "pso-archive", "footprint", "swap", "autofix", "pad", "settings",
-        "load-input", "fex-stats", "disk-cache",
+        "load-input", "fex-stats", "disk-cache", "tls-x64", "cs-x64",
         "game-cfg", "engine", "compat", "crash", "jit", "dock", "display", "power", "audio", "prefix", "phase", "sc-cef", "thread-sample", "app", "steam-input", "rumble", "hwinput",
         "mem-alert", "bg-run", "promote", "clamp-diag", "f4-hud", "cloud", "dock-installers", "dock-offline", "dock-launch", "dock-handoff", "dock-wow", "dock-game-scm", "exe-window",
     ].map { fnv(Array($0.utf8)) })
