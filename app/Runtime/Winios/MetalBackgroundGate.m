@@ -38,8 +38,7 @@ static pthread_cond_t mbg_cond = PTHREAD_COND_INITIALIZER;
 static _Atomic int mbg_inactive;
 static unsigned mbg_logged;
 
-static Class mbg_class[MBG_CLASSES];
-static IMP mbg_orig[MBG_CLASSES];
+static IMP mbg_wrappers[MBG_CLASSES];   /* installation only, on the main thread */
 static int mbg_count;
 
 static void mbg_set(int inactive) {
@@ -66,31 +65,25 @@ static void mbg_wait(void) {
     pthread_mutex_unlock(&mbg_lock);
 }
 
-/* The wrapped -commit: the original of the nearest wrapped class. */
-static void mbg_commit(id self, SEL cmd) {
-    IMP orig = NULL;
-    for (Class c = object_getClass(self); c && !orig; c = class_getSuperclass(c))
-        for (int i = 0; i < mbg_count; i++)
-            if (mbg_class[i] == c) { orig = mbg_orig[i]; break; }
-    if (atomic_load_explicit(&mbg_inactive, memory_order_acquire) && ![NSThread isMainThread])
-        mbg_wait();
-    if (orig) ((void (*)(id, SEL))orig)(self, cmd);
-}
-
 static void mbg_wrap(Class cls) {
     if (!cls || mbg_count >= MBG_CLASSES) return;
-    for (int i = 0; i < mbg_count; i++)
-        if (mbg_class[i] == cls) return;
-    Method m = class_getInstanceMethod(cls, @selector(commit));
+    SEL commit = @selector(commit);
+    Method m = class_getInstanceMethod(cls, commit);
     if (!m) return;
     IMP orig = method_getImplementation(m);
-    if (orig == (IMP)mbg_commit) return;
+    for (int i = 0; i < mbg_count; i++)
+        if (orig == mbg_wrappers[i]) return;
+    /* Keep this class's original, including when it calls a superclass
+     * implementation. No class lookup or mutex is needed in the active app. */
+    IMP wrapper = imp_implementationWithBlock(^(id buffer) {
+        if (atomic_load_explicit(&mbg_inactive, memory_order_acquire) && ![NSThread isMainThread])
+            mbg_wait();
+        ((void (*)(id, SEL))orig)(buffer, commit);
+    });
     /* An inherited -commit gets an override on this class only; its own is replaced. */
-    if (!class_addMethod(cls, @selector(commit), (IMP)mbg_commit, method_getTypeEncoding(m)))
-        orig = method_setImplementation(m, (IMP)mbg_commit);
-    mbg_class[mbg_count] = cls;
-    mbg_orig[mbg_count] = orig;
-    mbg_count++;
+    if (!class_addMethod(cls, commit, wrapper, method_getTypeEncoding(m)))
+        method_setImplementation(m, wrapper);
+    mbg_wrappers[mbg_count++] = wrapper;
     fprintf(stderr, "[metal-bg] command buffers of %s wait while Madeira is in the background\n",
             class_getName(cls));
 }
