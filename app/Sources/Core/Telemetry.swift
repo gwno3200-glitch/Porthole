@@ -109,6 +109,7 @@ final class Telemetry {
     private var traceWasActive = false
     private var traceThroughMs = 0.0
     private var tracePresents: UInt64 = 0
+    private var sustainedPresents: UInt64?
     private var frameGaps = [madeira_frame_gap](repeating: madeira_frame_gap(), count: 32)
     private var frameIntervals = [UInt32](repeating: 0, count: 2048)
     private var lastLowFPS = 0.0
@@ -142,6 +143,7 @@ final class Telemetry {
         traceWasActive = UIApplication.shared.applicationState == .active
         traceThroughMs = lastResources?.wall_ms ?? ProcessInfo.processInfo.systemUptime * 1000
         tracePresents = madeira_shown_frame_count()
+        sustainedPresents = nil
         sessionFPS = []; sessionHeat = 0; sessionStart = Date()
         let level = Double(UIDevice.current.batteryLevel)
         startBattery = level >= 0 ? (level, Date()) : nil
@@ -222,6 +224,24 @@ final class Telemetry {
         s.availableMB = Double(os_proc_available_memory()) / 1_048_576
         s.gpuMB = Double(device?.currentAllocatedSize ?? 0) / 1_048_576
         let power = PowerManager.shared
+        if power.chosen == .sustained {
+            let shown = madeira_shown_frame_count()
+            if let before = sustainedPresents, shown >= before, let delta {
+                let elapsed = delta.wall_ms / 1000
+                let underPressure = MainActor.assumeIsolated {
+                    let monitor = CPUClampMonitor.shared
+                    return monitor.state == .clamped || monitor.pressure >= 10
+                }
+                power.observeSustainedFrames(seconds: elapsed, fps: Double(shown - before) / elapsed,
+                                             cpuPercent: s.cpuPercent, joules: Double(delta.energy_nj) / 1e9,
+                                             cpuUnderPressure: underPressure)
+            } else {
+                power.observeSustainedFrames(seconds: 0, fps: 0, cpuPercent: 0, joules: 0, cpuUnderPressure: true)
+            }
+            sustainedPresents = shown
+        } else {
+            sustainedPresents = nil
+        }
         s.thermal = power.thermalName
         s.mode = "\(power.effective.title), \(power.effective.detail)" + (power.effective != power.chosen ? " (forced: hot)" : "")
         s.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled

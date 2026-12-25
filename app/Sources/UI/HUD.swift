@@ -561,6 +561,7 @@ final class GameHUDView: UIView {
             self.refreshMenuModel()
         }
         m.setEco = { [weak self] on in
+            guard PowerManager.shared.chosen != .sustained else { return }
             madeira_set_eco(on ? 1 : 0)
             LogStore.shared.log("[eco] \(on ? "on" : "off") from the in-game menu")
             self?.refreshMenuModel()

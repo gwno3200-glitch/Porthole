@@ -14,6 +14,7 @@ enum PowerMode: Int, CaseIterable {
     case performance, balanced, saver
     /// Locked 60 FPS (no 120 Hz hold) while iOS lets the fast cores run, a steady 30 FPS for a while once it holds them back (see PowerManager.autoTick).
     case auto
+    case sustained
 
     var title: String {
         switch self {
@@ -21,6 +22,7 @@ enum PowerMode: Int, CaseIterable {
         case .balanced: "Balanced"
         case .saver: "Battery saver"
         case .auto: "Auto"
+        case .sustained: "Sustained 30"
         }
     }
     /// The refresh rate the screen can reach (120 on ProMotion, otherwise 60).
@@ -31,6 +33,7 @@ enum PowerMode: Int, CaseIterable {
         case .balanced: "30 FPS"
         case .saver: "30 FPS + Eco"
         case .auto: "60 FPS, steady 30 when the phone slows down"
+        case .sustained: "30 FPS with adaptive Eco"
         }
     }
 }
@@ -43,6 +46,7 @@ final class PowerManager {
     private(set) var userMode: PowerMode
     private(set) var thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     private var running = false
+    private var sustained = SustainedFramePolicy()
 
     private init() {
         let stored = UserDefaults.standard.object(forKey: key) as? Int
@@ -52,6 +56,12 @@ final class PowerManager {
             self.thermal = ProcessInfo.processInfo.thermalState
             LogStore.shared.log("[power] thermal state: \(self.thermalName)")
             self.apply()
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.stopSustainedAssist()
+        }
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            if ProcessInfo.processInfo.isLowPowerModeEnabled { self?.stopSustainedAssist() }
         }
     }
 
@@ -156,11 +166,44 @@ final class PowerManager {
 
     /// Starts applying the settings (call when a game starts) and re-applies on every change.
     func start() { running = true; apply() }
-    func stop() { running = false; sessionMode = nil; sessionKeepHot = nil; autoCool = false; coolRounds = 0; DispatchQueue.main.async { ProMotionHold.shared.setPerformance(false) } }
+    func stop() {
+        stopSustainedAssist()
+        running = false; sessionMode = nil; sessionKeepHot = nil; autoCool = false; coolRounds = 0
+        sustained = SustainedFramePolicy()
+        DispatchQueue.main.async { ProMotionHold.shared.setPerformance(false) }
+    }
+
+    private var canAssist: Bool {
+        running && chosen == .sustained && thermal == .nominal && Self.has30Cap &&
+        UIApplication.shared.applicationState == .active && !ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+
+    func observeSustainedFrames(seconds: Double, fps: Double, cpuPercent: Double, joules: Double, cpuUnderPressure: Bool) {
+        guard chosen == .sustained else { return }
+        guard canAssist, !cpuUnderPressure else { stopSustainedAssist(); return }
+        let wasAssisting = sustained.assisting
+        sustained.sample(seconds: seconds, fps: fps, cpuPercent: cpuPercent, joules: joules)
+        guard wasAssisting != sustained.assisting else { return }
+        applySustainedEco()
+        LogStore.shared.log(String(format: "[sustained] %@ at %.1f FPS, CPU %.2f W", sustained.assisting ? "testing faster QoS" : "returned to Eco",
+                                   fps, joules / max(0.001, seconds)))
+    }
+
+    private func stopSustainedAssist() {
+        let wasAssisting = sustained.assisting
+        sustained.stop()
+        if wasAssisting && running && chosen == .sustained { applySustainedEco() }
+    }
+
+    private func applySustainedEco() {
+        madeira_set_eco(sustained.assisting ? 0 : 1)
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
 
     private func apply() {
-        NotificationCenter.default.post(name: Self.didChange, object: nil)
+        defer { NotificationCenter.default.post(name: Self.didChange, object: nil) }
         guard running else { return }
+        if !canAssist { sustained.stop() }
         let mode = effective
         // Performance: present as fast as the screen refreshes (mode 0, "MAX") when it goes above 60 Hz, otherwise locked 60. The screen is held at its maximum rate to match.
         let fast = PowerMode.screenMaxFPS > 60
@@ -170,7 +213,8 @@ final class PowerManager {
         let hold = mode == .performance && fast && !autoBurst
         DispatchQueue.main.async { ProMotionHold.shared.setPerformance(hold) }
         madeira_set_display_max_fps(Int32(UIScreen.main.maximumFramesPerSecond), 0)
-        madeira_set_eco(mode == .saver ? 1 : 0)
-        LogStore.shared.log("[power] mode \(mode.title) (chosen \(mode.title), thermal \(thermalName)): cap \(cap == 3 ? "30" : cap == 0 ? "\(PowerMode.screenMaxFPS) (screen maximum)" : "60") FPS, eco \(mode == .saver ? "on" : "off")")
+        let eco = mode == .saver || (mode == .sustained && !sustained.assisting)
+        madeira_set_eco(eco ? 1 : 0)
+        LogStore.shared.log("[power] mode \(mode.title) (chosen \(chosen.title), thermal \(thermalName)): cap \(cap == 3 ? "30" : cap == 0 ? "\(PowerMode.screenMaxFPS) (screen maximum)" : "60") FPS, eco \(eco ? "on" : "off")")
     }
 }

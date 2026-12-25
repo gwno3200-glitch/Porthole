@@ -399,8 +399,10 @@ private struct PerformanceTab: View {
                 if index > 0 { MenuDivider() }
                 MenuChoiceRow(title: mode.title, detail: mode.detail, selected: model.powerChosen == mode) { model.setPower(mode) }
             }
-            MenuDivider()
-            MenuToggleRow(title: "Eco mode", detail: "Plays on the efficiency cores: cooler and longer battery, slower.", isOn: Binding(get: { model.eco }, set: { model.setEco($0) }))
+            if model.powerChosen != .sustained {
+                MenuDivider()
+                MenuToggleRow(title: "Eco mode", detail: "Plays on the efficiency cores: cooler and longer battery, slower.", isOn: Binding(get: { model.eco }, set: { model.setEco($0) }))
+            }
         }
     }
 }

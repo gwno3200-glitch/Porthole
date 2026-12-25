@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 The Porthole authors. See LICENSE.
+
+/// Keeps Eco on until a foreground game repeatedly misses its 30 FPS target.
+/// Give the faster scheduling class a measured trial, with a CPU energy budget.
+struct SustainedFramePolicy {
+    private static let energyBudgetWatts = 1.4
+    private static let maxCredit = 6.0
+
+    private(set) var assisting = false
+    private var credit = Self.maxCredit
+    private var cooldown = 0.0
+    private var slowTime = 0.0
+    private var slowFrames = 0.0
+    private var trialTime = 0.0
+    private var trialFrames = 0.0
+    private var previousFPS = 0.0
+    private var noGainTime = 0.0
+
+    mutating func stop() {
+        if assisting { cooldown = 15 }
+        assisting = false
+        slowTime = 0
+        slowFrames = 0
+    }
+
+    mutating func sample(seconds: Double, fps: Double, cpuPercent: Double, joules: Double) {
+        // Discontinuous samples include app switches and suspended timers.
+        guard (0.5...2.5).contains(seconds), joules.isFinite, joules >= 0 else {
+            stop()
+            return
+        }
+        credit = min(Self.maxCredit, max(0, credit + Self.energyBudgetWatts * seconds - joules))
+        cooldown = max(0, cooldown - seconds)
+        if assisting {
+            guard credit > 0, fps >= 5 else { stop(); return }
+            if trialTime < 3 {
+                trialTime += seconds
+                trialFrames += fps * seconds
+                if trialTime >= 3 && trialFrames / trialTime < previousFPS + 3 { stop() }
+            } else {
+                noGainTime = fps < previousFPS + 2 ? noGainTime + seconds : 0
+                if noGainTime >= 3 { stop() }
+            }
+            return
+        }
+
+        // No frames usually means loading or an inactive surface. Leave Eco
+        // alone until there is sustained rendering and enough CPU work.
+        guard cooldown == 0, credit >= 4, (5...22).contains(fps), cpuPercent >= 85 else {
+            slowTime = 0
+            slowFrames = 0
+            return
+        }
+        slowTime += seconds
+        slowFrames += fps * seconds
+        guard slowTime >= 4 else { return }
+        previousFPS = slowFrames / slowTime
+        trialTime = 0
+        trialFrames = 0
+        noGainTime = 0
+        assisting = true
+    }
+}
