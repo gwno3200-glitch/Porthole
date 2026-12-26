@@ -11,6 +11,7 @@ extern uintptr_t ios_thread_registry_teb(int i);
 extern thread_t ios_thread_registry_mach(int i);
 
 static pthread_override_t load_override;
+static pthread_override_t frame_override;
 
 static thread_t retain_load_thread(uint32_t pid, uint32_t tid)
 {
@@ -62,9 +63,9 @@ int porthole_load_qos_sample(uint32_t pid, uint32_t tid, struct porthole_load_th
     return result;
 }
 
-int porthole_load_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid)
+static int begin_qos(pthread_override_t *override, uint32_t pid, uint32_t tid, uint64_t host_tid)
 {
-    if (load_override) return EBUSY;
+    if (*override) return EBUSY;
     if (!host_tid) return EINVAL;
     thread_t thread = retain_load_thread(pid, tid);
     if (!MACH_PORT_VALID(thread)) return ESRCH;
@@ -75,17 +76,31 @@ int porthole_load_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid)
         pthread_threadid_np(target, &native_tid) == 0 && native_tid == host_tid) {
         errno = 0;
         // This also applies while the window thread is executing guest CPU work.
-        load_override = pthread_override_qos_class_start_np(target, QOS_CLASS_USER_INTERACTIVE, 0);
-        result = load_override ? 0 : (errno ? errno : EIO);
+        *override = pthread_override_qos_class_start_np(target, QOS_CLASS_USER_INTERACTIVE, 0);
+        result = *override ? 0 : (errno ? errno : EIO);
     }
     mach_port_deallocate(mach_task_self(), thread);
     return result;
 }
 
-int porthole_load_qos_end(void)
+static int end_qos(pthread_override_t *slot)
 {
-    if (!load_override) return 0;
-    pthread_override_t override = load_override;
-    load_override = NULL;
+    if (!*slot) return 0;
+    pthread_override_t override = *slot;
+    *slot = NULL;
     return pthread_override_qos_class_end_np(override);
 }
+
+int porthole_load_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid)
+{
+    return begin_qos(&load_override, pid, tid, host_tid);
+}
+
+int porthole_load_qos_end(void) { return end_qos(&load_override); }
+
+int porthole_frame_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid)
+{
+    return begin_qos(&frame_override, pid, tid, host_tid);
+}
+
+int porthole_frame_qos_end(void) { return end_qos(&frame_override); }

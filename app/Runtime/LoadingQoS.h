@@ -12,3 +12,5 @@ struct porthole_load_thread_sample {
 int porthole_load_qos_sample(uint32_t pid, uint32_t tid, struct porthole_load_thread_sample *sample);
 int porthole_load_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid);
 int porthole_load_qos_end(void);
+int porthole_frame_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid);
+int porthole_frame_qos_end(void);

@@ -136,7 +136,7 @@ struct madeira_frame_gap {
 };
 int madeira_frame_gaps(struct madeira_frame_gap *out, int max, double after_ms);
 struct madeira_visible_present {
-    uint64_t when_ns;
+    uint64_t when_ns, count, owner_since;
     uint32_t pid, tid;
 };
 struct madeira_visible_present madeira_last_visible_present(void);

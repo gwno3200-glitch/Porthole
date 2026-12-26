@@ -1,8 +1,8 @@
 import Foundation
 
-func feed(_ policy: inout SustainedFramePolicy, _ count: Int, fps: Double, cpu: Double = 120, joules: Double = 0.6) {
+func feed(_ policy: inout SustainedFramePolicy, _ count: Int, fps: Double, cpu: Double = 95, joules: Double = 0.6, loading: Bool = false) {
     for _ in 0..<count {
-        policy.sample(seconds: 1, fps: fps, cpuPercent: cpu, joules: joules)
+        policy.sample(seconds: 1, fps: fps, cpuPercent: cpu, joules: joules, loading: loading)
     }
 }
 
@@ -13,7 +13,7 @@ feed(&idle, 10, fps: 30)
 precondition(!idle.assisting, "loading, light CPU use and target-rate gameplay stay in Eco")
 
 var helpful = SustainedFramePolicy()
-feed(&helpful, 3, fps: 15)
+feed(&helpful, 1, fps: 15)
 precondition(!helpful.assisting, "brief dips do not change QoS")
 feed(&helpful, 1, fps: 15)
 precondition(helpful.assisting, "a sustained missed cap starts a trial")
@@ -36,12 +36,22 @@ precondition(!expensive.assisting, "energy budget can end a fast trial")
 
 var interrupted = SustainedFramePolicy()
 feed(&interrupted, 4, fps: 15)
-interrupted.sample(seconds: 8, fps: 24, cpuPercent: 120, joules: 5)
+interrupted.sample(seconds: 8, fps: 24, cpuPercent: 95, joules: 5)
 precondition(!interrupted.assisting, "a discontinuous timer sample cancels the trial")
 feed(&interrupted, 20, fps: 15)
 precondition(interrupted.assisting, "a new trial can start after regular samples return")
 interrupted.stop()
 precondition(!interrupted.assisting, "foreground and heat guards can immediately stop a trial")
+
+var overlap = SustainedFramePolicy()
+feed(&overlap, 5, fps: 12, loading: true)
+precondition(!overlap.assisting, "loading cannot start a rendering trial")
+feed(&overlap, 2, fps: 23)
+precondition(overlap.assisting, "a busy window trying to sustain 30 FPS can receive assistance")
+feed(&overlap, 4, fps: 0, loading: true)
+precondition(overlap.assisting, "waiting for a load does not invalidate a useful rendering trial")
+feed(&overlap, 3, fps: 0, joules: 3.5, loading: true)
+precondition(!overlap.assisting, "overlapping assistance still obeys the energy budget")
 
 print("PASS: sustained frame detection, FPS feedback, energy budget, cooldown and interruption")
 

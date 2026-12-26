@@ -1773,7 +1773,7 @@ uint64_t madeira_shown_frame_count(void) {
 static struct { uintptr_t key; unsigned long long ns; } g_frame_ring[MADEIRA_FRAME_RING];
 static unsigned long long g_frame_head;
 static os_unfair_lock g_frame_lock = OS_UNFAIR_LOCK_INIT;
-static uint64_t g_frame_owner, g_fullscreen_owner;
+static uint64_t g_frame_owner, g_frame_owner_since, g_fullscreen_owner;
 static uintptr_t g_fullscreen_layer;
 
 /* The view is created on a Wine thread. Look up the window owner once, since
@@ -1803,7 +1803,8 @@ void winios_note_metal_owner(const void *layer, void *hwnd) {
 struct madeira_visible_present madeira_last_visible_present(void) {
     os_unfair_lock_lock(&g_frame_lock);
     uint64_t last = g_frame_head ? g_frame_ring[(g_frame_head - 1) % MADEIRA_FRAME_RING].ns : 0;
-    struct madeira_visible_present result = {last, (uint32_t)(g_frame_owner >> 32), (uint32_t)g_frame_owner};
+    struct madeira_visible_present result = {last, g_frame_head, g_frame_owner_since,
+                                            (uint32_t)(g_frame_owner >> 32), (uint32_t)g_frame_owner};
     os_unfair_lock_unlock(&g_frame_lock);
     return result;
 }
@@ -1811,6 +1812,7 @@ struct madeira_visible_present madeira_last_visible_present(void) {
 static void winios_frame_times_reset(void) {
     os_unfair_lock_lock(&g_frame_lock);
     g_frame_head = 0;
+    g_frame_owner_since = 0;
     g_frame_owner = g_fullscreen_owner = g_fullscreen_layer = 0;
     os_unfair_lock_unlock(&g_frame_lock);
 }
@@ -1826,8 +1828,12 @@ void madeira_frame_mark(const void *layer) {
     BOOL window = [l isKindOfClass:[MadeiraWindowMetalLayer class]];
     if (window && [(MadeiraWindowMetalLayer *)l madeiraWindowHidden]) return;
     os_unfair_lock_lock(&g_frame_lock);
-    g_frame_owner = window ? [(MadeiraWindowMetalLayer *)l madeiraOwner] :
+    uint64_t owner = window ? [(MadeiraWindowMetalLayer *)l madeiraOwner] :
         g_fullscreen_layer == (uintptr_t)layer ? g_fullscreen_owner : 0;
+    if (owner != g_frame_owner) {
+        g_frame_owner = owner;
+        g_frame_owner_since = g_frame_head;
+    }
     unsigned slot = (unsigned)(g_frame_head++ % MADEIRA_FRAME_RING);
     g_frame_ring[slot].key = (uintptr_t)layer;
     g_frame_ring[slot].ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

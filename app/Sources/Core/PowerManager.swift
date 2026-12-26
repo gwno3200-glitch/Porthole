@@ -47,10 +47,13 @@ final class PowerManager {
     private(set) var thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     private var running = false
     private var sustained = SustainedFramePolicy()
+    private var frameBaseline: (present: madeira_visible_present, thread: porthole_load_thread_sample?)?
+    private var frameHostThread: UInt64 = 0
     private var loading = SustainedLoadPolicy()
     private var loadTimer: Timer?
     private var loadResources: (process: porthole_process_resources, thread: porthole_load_thread_sample)?
     private var loadOwner: UInt64 = 0
+    private var loadOwnerSince: UInt64 = 0
     private var loadHostThread: UInt64 = 0
     private var loadStartup = SustainedLoadPolicy.Startup()
 
@@ -182,6 +185,7 @@ final class PowerManager {
         sustained = SustainedFramePolicy()
         loading = SustainedLoadPolicy()
         loadOwner = 0
+        loadOwnerSince = 0
         loadStartup = SustainedLoadPolicy.Startup()
         DispatchQueue.main.async { ProMotionHold.shared.setPerformance(false) }
     }
@@ -193,24 +197,65 @@ final class PowerManager {
 
     private var canAssistFrames: Bool { canMonitorLoad && thermal == .nominal }
 
-    func observeSustainedFrames(seconds: Double, fps: Double, cpuPercent: Double, joules: Double, cpuUnderPressure: Bool) {
-        guard chosen == .sustained else { return }
-        if !canAssistFrames || cpuUnderPressure {
+    func observeSustainedFrames(seconds: Double, joules: Double, cpuUnderPressure: Bool) {
+        guard canAssistFrames, loadStartup.ready, !cpuUnderPressure, (0.5...2.5).contains(seconds) else {
             stopFrameAssist()
             return
         }
+        let present = madeira_last_visible_present()
+        let owner = UInt64(present.pid) << 32 | UInt64(present.tid)
+        guard present.pid != 0, present.tid != 0, owner == loadOwner, present.owner_since == loadOwnerSince else {
+            stopFrameAssist()
+            return
+        }
+        let previous = frameBaseline
+        frameBaseline = (present, nil)
+        guard let previous, previous.present.owner_since == present.owner_since,
+              present.count >= previous.present.count else {
+            sustained.stop()
+            releaseFrameQoS()
+            return
+        }
+        let fps = Double(present.count - previous.present.count) / seconds
+        var thread = porthole_load_thread_sample()
+        var cpuPercent = 0.0
+        if sustained.needsThreadSample(fps: fps), !loading.boosting || sustained.assisting,
+           porthole_load_qos_sample(present.pid, present.tid, &thread) == 0 {
+            frameBaseline = (present, thread)
+            if let before = previous.thread, before.host_tid == thread.host_tid, thread.cpu_ms >= before.cpu_ms {
+                cpuPercent = (thread.cpu_ms - before.cpu_ms) / (seconds * 10)
+            }
+        }
+        if frameHostThread != 0 && frameHostThread != thread.host_tid {
+            sustained.stop()
+            releaseFrameQoS()
+            return
+        }
         let wasAssisting = sustained.assisting
-        sustained.sample(seconds: seconds, fps: loading.boosting ? 0 : fps, cpuPercent: cpuPercent, joules: joules)
+        sustained.sample(seconds: seconds, fps: fps, cpuPercent: cpuPercent, joules: joules, loading: loading.boosting)
         guard wasAssisting != sustained.assisting else { return }
-        applySustainedEco()
-        LogStore.shared.log(String(format: "[sustained] %@ at %.1f FPS, CPU %.2f W", sustained.assisting ? "testing faster QoS" : "returned to Eco",
-                                   fps, joules / max(0.001, seconds)))
+        if sustained.assisting {
+            let status = porthole_frame_qos_begin(present.pid, present.tid, thread.host_tid)
+            if status == 0 { frameHostThread = thread.host_tid }
+            else { sustained.stop() }
+            LogStore.shared.log(String(format: "[sustained] frame trial fps=%.1f cpu_W=%.2f owner_cpu_pct=%.0f pid=%04x tid=%04x host_tid=%llu qos_status=%d",
+                                       fps, joules / seconds, cpuPercent, present.pid, present.tid, thread.host_tid, status))
+        } else {
+            releaseFrameQoS()
+        }
     }
 
-    private func stopFrameAssist(updateEco: Bool = true) {
-        let wasAssisting = sustained.assisting
+    private func stopFrameAssist() {
+        frameBaseline = nil
         sustained.stop()
-        if updateEco && wasAssisting && running && chosen == .sustained { applySustainedEco() }
+        releaseFrameQoS()
+    }
+
+    private func releaseFrameQoS() {
+        guard frameHostThread != 0 else { return }
+        let status = porthole_frame_qos_end()
+        LogStore.shared.log(String(format: "[sustained] frame trial end host_tid=%llu qos_release=%d", frameHostThread, status))
+        frameHostThread = 0
     }
 
     private func stopLoadMonitor() {
@@ -225,13 +270,6 @@ final class PowerManager {
         stopFrameAssist()
     }
 
-    private func applySustainedEco() {
-        let eco: Int32 = sustained.assisting ? 0 : 1
-        guard madeira_get_eco() != eco else { return }
-        madeira_set_eco(eco)
-        NotificationCenter.default.post(name: Self.didChange, object: nil)
-    }
-
     private func startLoadMonitor() {
         guard canMonitorLoad, loadTimer == nil else { return }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.pollLoading() }
@@ -244,9 +282,11 @@ final class PowerManager {
         guard canMonitorLoad else { stopLoadMonitor(); return }
         let present = madeira_last_visible_present()
         let owner = UInt64(present.pid) << 32 | UInt64(present.tid)
-        if owner != loadOwner {
+        if owner != loadOwner || present.owner_since != loadOwnerSince {
             interruptLoading()
+            stopFrameAssist()
             loadOwner = owner
+            loadOwnerSince = present.owner_since
             loadStartup = SustainedLoadPolicy.Startup()
         }
         guard present.pid != 0, present.tid != 0 else { return }
@@ -300,6 +340,7 @@ final class PowerManager {
         guard let change = loading.poll(now: now, frameAge: age, work: work, headroom: headroom) else { return }
         switch change {
         case .began:
+            if frameHostThread != 0 && frameHostThread != hostThread { stopFrameAssist() }
             let status = porthole_load_qos_begin(present.pid, present.tid, hostThread)
             guard status == 0 else {
                 _ = loading.interrupt(at: now, reason: .targetUnavailable)
@@ -308,7 +349,6 @@ final class PowerManager {
                 return
             }
             loadHostThread = hostThread
-            stopFrameAssist()   // only the loading thread should run at higher QoS
             LogStore.shared.log(String(format: "[load-boost] start uptime_ms=%.3f gap_ms=%.0f cpu_pct=%.0f cap=30 pid=%04x tid=%04x host_tid=%llu qos=override limit_s=%.0f limit_J=%.0f process_cpu_pct=%.0f",
                                        now * 1000, (age ?? 0) * 1000, work?.cpuPercent ?? 0,
                                        present.pid, present.tid, loadHostThread, headroom.seconds, headroom.joules, processCPU))
@@ -326,6 +366,8 @@ final class PowerManager {
     private func endLoadBoost(_ change: SustainedLoadPolicy.Change, at now: Double) {
         guard case let .ended(reason, seconds, joules) = change else { return }
         let status = porthole_load_qos_end()
+        // A rendering trial must respect the loading limit when frames are still stalled.
+        if reason != .framesResumed { stopFrameAssist() }
         LogStore.shared.log(String(format: "[load-boost] end uptime_ms=%.3f reason=%@ duration_ms=%.0f cpu_J=%.3f host_tid=%llu qos_release=%d",
                                    now * 1000, reason.rawValue, seconds * 1000, joules, loadHostThread, status))
         loadHostThread = 0
@@ -335,7 +377,7 @@ final class PowerManager {
         defer { NotificationCenter.default.post(name: Self.didChange, object: nil) }
         guard running else { return }
         if canMonitorLoad { startLoadMonitor() } else { stopLoadMonitor() }
-        if !canAssistFrames { stopFrameAssist(updateEco: false) }
+        if !canAssistFrames { stopFrameAssist() }
         let mode = effective
         // Performance: present as fast as the screen refreshes (mode 0, "MAX") when it goes above 60 Hz, otherwise locked 60. The screen is held at its maximum rate to match.
         let fast = PowerMode.screenMaxFPS > 60
@@ -345,7 +387,7 @@ final class PowerManager {
         let hold = mode == .performance && fast && !autoBurst
         DispatchQueue.main.async { ProMotionHold.shared.setPerformance(hold) }
         madeira_set_display_max_fps(Int32(UIScreen.main.maximumFramesPerSecond), 0)
-        let eco = mode == .saver || (mode == .sustained && !sustained.assisting)
+        let eco = mode == .saver || mode == .sustained
         madeira_set_eco(eco ? 1 : 0)
         LogStore.shared.log("[power] mode \(mode.title) (chosen \(chosen.title), thermal \(thermalName)): cap \(cap == 3 ? "30" : cap == 0 ? "\(PowerMode.screenMaxFPS) (screen maximum)" : "60") FPS, eco \(eco ? "on" : "off")")
     }

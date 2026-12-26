@@ -111,7 +111,6 @@ final class Telemetry {
     private var tracePresents: UInt64 = 0
     private var traceOpenStall: UInt64 = 0
     private var traceStallStage = 0
-    private var sustainedPresents: UInt64?
     private var frameGaps = [madeira_frame_gap](repeating: madeira_frame_gap(), count: 32)
     private var frameIntervals = [UInt32](repeating: 0, count: 2048)
     private var lastLowFPS = 0.0
@@ -147,7 +146,6 @@ final class Telemetry {
         tracePresents = madeira_shown_frame_count()
         traceOpenStall = 0
         traceStallStage = 0
-        sustainedPresents = nil
         sessionFPS = []; sessionHeat = 0; sessionStart = Date()
         let level = Double(UIDevice.current.batteryLevel)
         startBattery = level >= 0 ? (level, Date()) : nil
@@ -229,22 +227,16 @@ final class Telemetry {
         s.gpuMB = Double(device?.currentAllocatedSize ?? 0) / 1_048_576
         let power = PowerManager.shared
         if power.chosen == .sustained {
-            let shown = madeira_shown_frame_count()
-            if let before = sustainedPresents, shown >= before, let delta {
-                let elapsed = delta.wall_ms / 1000
+            if let delta {
                 let underPressure = MainActor.assumeIsolated {
                     let monitor = CPUClampMonitor.shared
                     return monitor.state == .clamped || monitor.pressure >= 10
                 }
-                power.observeSustainedFrames(seconds: elapsed, fps: Double(shown - before) / elapsed,
-                                             cpuPercent: s.cpuPercent, joules: Double(delta.energy_nj) / 1e9,
+                power.observeSustainedFrames(seconds: delta.wall_ms / 1000, joules: Double(delta.energy_nj) / 1e9,
                                              cpuUnderPressure: underPressure)
             } else {
-                power.observeSustainedFrames(seconds: 0, fps: 0, cpuPercent: 0, joules: 0, cpuUnderPressure: true)
+                power.observeSustainedFrames(seconds: 0, joules: 0, cpuUnderPressure: true)
             }
-            sustainedPresents = shown
-        } else {
-            sustainedPresents = nil
         }
         s.thermal = power.thermalName
         s.mode = "\(power.effective.title), \(power.effective.detail)" + (power.effective != power.chosen ? " (forced: hot)" : "")
