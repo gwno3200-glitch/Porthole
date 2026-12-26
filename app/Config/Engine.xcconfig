@@ -1,10 +1,10 @@
 // The game engine this source builds (see tools/engine.sh). Compatibility badges belong to an engine, not to an app version.
 // Do not edit by hand: run  tools/engine.sh bump  after a change that affects how games run (a new Madeira pin, a patch, the runtime glue).
 PORTHOLE_ENGINE_MADEIRA = 5fda6a0
-PORTHOLE_ENGINE_REVISION = 6
-PORTHOLE_ENGINE_ID = 5fda6a0-r6
+PORTHOLE_ENGINE_REVISION = 7
+PORTHOLE_ENGINE_ID = 5fda6a0-r7
 // The inputs this engine was recorded from; tools/engine.sh check compares against them.
-PORTHOLE_ENGINE_INPUTS = c10fd2a988c978e5ae115784f778116c162dfc4cabc42624c68451158dcc76c4
+PORTHOLE_ENGINE_INPUTS = 4f6477f351ba3df005598c31b5fd69b6e695549aa4078df5c657c37765a27dee
 
 // SHA-256 pinned base pack, before applying the PE overlays.
 PORTHOLE_ENGINE_PACK_ID = f8ceca8-r0

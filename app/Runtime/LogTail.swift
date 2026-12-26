@@ -1,6 +1,6 @@
 import Foundation
 
-/// Tails a file: opens it, seeks to end, watches for appends via DispatchSource,
+/// Tails a file: watches for appends via DispatchSource,
 /// reads new bytes on a background queue, splits into lines, and passes each
 /// line to a callback. Callback runs on the tail's background queue, not main.
 final class LogTail {
@@ -13,25 +13,25 @@ final class LogTail {
     private var readBuffer = [UInt8](repeating: 0, count: 64 * 1024)
     private var lineBuffer = Data()
     private var scannedBytes = 0
-    private var displayPaused = false
-    /// Poll ticks since the last read while the display is paused.
-    private var pausedTicks = 0
+    private var displayPaused: Bool
 
-    func setDisplayPaused(_ paused: Bool) {
+    func setDisplayPaused(_ paused: Bool, replay: ((String) -> Void)? = nil) {
         queue.async { [weak self] in
             guard let self, self.displayPaused != paused else { return }
             self.displayPaused = paused
+            self.schedulePoll()
             if paused { self.source?.suspend() }
             else {
-                // Hidden lines were read once a second (readWhilePaused).
+                if let replay { self.replayRecentLines(replay) }
                 self.source?.resume()
                 self.readAvailable()
             }
         }
     }
 
-    init(path: String, onLine: @escaping (String) -> Void) {
+    init(path: String, displayPaused: Bool = false, onLine: @escaping (String) -> Void) {
         self.path = path
+        self.displayPaused = displayPaused
         self.onLine = onLine
     }
 
@@ -96,29 +96,43 @@ final class LogTail {
         // Also poll every 250ms as a backup — DispatchSource on iOS sometimes
         // misses appends across processes (Wine writes the file, we read it)
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + 0.25, repeating: 0.25)
-        t.setEventHandler { [weak self] in
-            guard let self else { return }
-            if self.displayPaused { self.readWhilePaused() } else { self.readAvailable() }
-        }
-        t.resume()
+        t.setEventHandler { [weak self] in self?.readAvailable() }
         pollTimer = t
+        schedulePoll()
+        t.resume()
     }
 
-    /// With the live log hidden the file is still read, once a second instead of on
-    /// every write: the overlay's JIT memory (JITPoolMeter) counts the pool's lines,
-    /// and LogStore drops the rest unparsed. Paused before, the meter stayed at 0 with
-    /// Live logs off (New Vegas, 2026-10-26).
-    private func readWhilePaused() {
-        pausedTicks += 1
-        guard pausedTicks >= 4 else { return }
-        pausedTicks = 0
-        readAvailable()
+    private func schedulePoll() {
+        // The hidden view still feeds the overlay's JIT meter, in one batch per second.
+        let period: DispatchTimeInterval = displayPaused ? .seconds(1) : .milliseconds(250)
+        pollTimer?.schedule(deadline: .now() + period, repeating: period,
+                            leeway: .milliseconds(displayPaused ? 100 : 25))
+    }
+
+    private func replayRecentLines(_ replay: (String) -> Void) {
+        guard fd >= 0 else { return }
+        // Read only already consumed complete lines. pread leaves the live tail's
+        // cursor in place, and replay feeds the display without recounting JIT events.
+        let completeEnd = lseek(fd, 0, SEEK_CUR) - off_t(lineBuffer.count)
+        guard completeEnd > 0 else { return }
+        let count = Int(min(completeEnd, 128 * 1024))
+        let from = completeEnd - off_t(count)
+        var bytes = Data(count: count)
+        let n = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, count, from) }
+        guard n == count else { return }
+        let start: Data.Index
+        if from > 0 {
+            guard let newline = bytes.firstIndex(of: 0x0A) else { return }
+            start = bytes.index(after: newline)
+        } else { start = bytes.startIndex }
+        for line in bytes[start...].split(separator: 0x0A) {
+            if let raw = String(data: line, encoding: .utf8) { replay(raw) }
+        }
     }
 
     private func readAvailable() {
         guard fd >= 0 else { return }
-        while true {
+        for _ in 0..<(displayPaused ? 4 : 8) {
             let n = readBuffer.withUnsafeMutableBytes { ptr in
                 read(fd, ptr.baseAddress, ptr.count)
             }

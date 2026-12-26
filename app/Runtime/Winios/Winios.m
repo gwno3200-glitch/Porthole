@@ -1772,6 +1772,13 @@ uint64_t madeira_shown_frame_count(void) {
 static struct { uintptr_t key; unsigned long long ns; } g_frame_ring[MADEIRA_FRAME_RING];
 static unsigned long long g_frame_head;
 static os_unfair_lock g_frame_lock = OS_UNFAIR_LOCK_INIT;
+uint64_t madeira_last_visible_present_ns(void) {
+    os_unfair_lock_lock(&g_frame_lock);
+    uint64_t last = g_frame_head ? g_frame_ring[(g_frame_head - 1) % MADEIRA_FRAME_RING].ns : 0;
+    os_unfair_lock_unlock(&g_frame_lock);
+    return last;
+}
+
 static void winios_frame_times_reset(void) {
     os_unfair_lock_lock(&g_frame_lock);
     g_frame_head = 0;

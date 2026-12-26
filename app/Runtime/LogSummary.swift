@@ -3,6 +3,9 @@
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// A short "what went wrong" report for one session, written to
 /// Documents/madeira-summary.txt beside madeira-log.txt.
@@ -109,24 +112,52 @@ enum LogSummary {
 
     /// Reads `url` in 1 MB chunks (a log can be larger than is sensible to load at once).
     static func facts(fromFileAt url: URL) -> Facts? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        var reader = Reader()
-        var carry = Data()
-        var droppingLongLine = false
-        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            carry.append(chunk)
-            var start = carry.startIndex
-            while let nl = carry[start...].firstIndex(of: 0x0A) {
-                if !droppingLongLine { reader.feed(String(decoding: carry[start..<nl], as: UTF8.self)) }
-                droppingLongLine = false
-                start = carry.index(after: nl)
+        var cursor = SnapshotReader()
+        return cursor.facts(from: url)
+    }
+
+    struct SnapshotReader {
+        private var identity: (device: dev_t, inode: ino_t)?
+        private(set) var offset: UInt64 = 0
+        private var reader = Reader()
+        private var partial = Data()
+        private var droppingLongLine = false
+
+        /// Keep the process/thread mapping and only consume newly appended bytes.
+        /// Size and identity come from the open descriptor so a rename cannot
+        /// mix the old cursor with a new file.
+        mutating func facts(from url: URL) -> Facts? {
+            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(handle.fileDescriptor, &info) == 0, info.st_size >= 0 else { return nil }
+            let end = UInt64(info.st_size)
+            if identity?.device != info.st_dev || identity?.inode != info.st_ino || end < offset {
+                self = Self()
+                identity = (info.st_dev, info.st_ino)
             }
-            carry = Data(carry[start...])
-            if carry.count > 1 << 20 { carry.removeAll(keepingCapacity: true); droppingLongLine = true }
+            guard (try? handle.seek(toOffset: offset)) != nil else { return nil }
+            while offset < end {
+                let count = Int(min(end - offset, 1 << 20))
+                guard let chunk = try? handle.read(upToCount: count), !chunk.isEmpty else { return nil }
+                offset += UInt64(chunk.count)
+                partial.append(chunk)
+                var start = partial.startIndex
+                while let nl = partial[start...].firstIndex(of: 0x0A) {
+                    if !droppingLongLine { reader.feed(String(decoding: partial[start..<nl], as: UTF8.self)) }
+                    droppingLongLine = false
+                    start = partial.index(after: nl)
+                }
+                partial = Data(partial[start...])
+                if partial.count > 1 << 20 { partial.removeAll(keepingCapacity: true); droppingLongLine = true }
+            }
+            guard !droppingLongLine, !partial.isEmpty else { return reader.facts }
+            // Include an unterminated final line when rendering the snapshot,
+            // while saving the bytes for the next read if the writer finishes it.
+            var snapshot = reader
+            snapshot.feed(String(decoding: partial, as: UTF8.self))
+            return snapshot.facts
         }
-        if !droppingLongLine && !carry.isEmpty { reader.feed(String(decoding: carry, as: UTF8.self)) }
-        return reader.facts
     }
 
     static func facts<S: Sequence>(lines: S) -> Facts where S.Element: StringProtocol {
@@ -147,6 +178,7 @@ enum LogSummary {
         private var harmlessSeen = Set<String>()
 
         mutating func feed(_ raw: String) {
+            if raw.hasPrefix("[xp] ") || raw.hasPrefix("[xp-t] ") || raw.hasPrefix("[xp-api] ") || raw.hasPrefix("[xp-api-top] ") { return }
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             if let time = LogSummary.timestamp(line) {
                 if facts.firstTime == nil { facts.firstTime = time }
@@ -377,9 +409,11 @@ enum LogSummary {
 
     /// Summarizes `log` into Documents/madeira-summary.txt. A log with no session
     /// in it (the app was opened and closed) leaves the last summary in place.
-    @discardableResult
-    static func write(from log: URL, source: String) -> Bool {
-        guard let f = facts(fromFileAt: log), f.sawSession else { return false }
+    private static let summaryQueue = DispatchQueue(label: "site.porthole.log-summary", qos: .utility)
+    private static var cursor = SnapshotReader() // summaryQueue only
+
+    private static func write(from log: URL, source: String) -> Bool {
+        guard let f = cursor.facts(from: log), f.sawSession else { return false }
         let out = log.deletingLastPathComponent().appendingPathComponent(fileName)
         do {
             try text(f, source: source).write(to: out, atomically: true, encoding: .utf8)
@@ -395,21 +429,29 @@ enum LogSummary {
     /// session in it, which Get Help from Claude shares (ClaudeHelp.swift). Without
     /// it, opening Madeira twice after a game leaves only logs with no game in them.
     static let gameLogName = "madeira-last-game-log.txt"
-    static func keepGameLog(_ log: URL) {
+    private static func keepGameLog(_ log: URL) {
         guard log.lastPathComponent != gameLogName else { return }
         let fm = FileManager.default
         let target = log.deletingLastPathComponent().appendingPathComponent(gameLogName)
         let temp = log.deletingLastPathComponent().appendingPathComponent(gameLogName + ".part")
         try? fm.removeItem(at: temp)
-        guard (try? fm.copyItem(at: log, to: temp)) != nil else { return }
+        #if canImport(Darwin)
+        let cloned = clonefile(log.path, temp.path, 0) == 0
+        #else
+        let cloned = false
+        #endif
+        if !cloned {
+            try? fm.removeItem(at: temp)
+            guard (try? fm.copyItem(at: log, to: temp)) != nil else { return }
+        }
         // The copy is complete before it takes the old one's place.
-        try? fm.removeItem(at: target)
-        if (try? fm.moveItem(at: temp, to: target)) == nil { try? fm.removeItem(at: temp) }
+        if rename(temp.path, target.path) != 0 { try? fm.removeItem(at: temp) }
     }
 
     /// In the background: logs never block the UI.
-    static func writeLater(from log: URL, source: String) {
-        DispatchQueue.global(qos: .utility).async {
+    static func writeLater(from log: URL, source: String, completion: (() -> Void)? = nil) {
+        summaryQueue.async {
+            defer { completion?() }
             if write(from: log, source: source) { fputs("[log-summary] wrote \(fileName) from \(source)\n", stderr) }
         }
     }

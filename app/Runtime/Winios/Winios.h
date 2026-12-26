@@ -135,6 +135,7 @@ struct madeira_frame_gap {
     double start_ms, end_ms;
 };
 int madeira_frame_gaps(struct madeira_frame_gap *out, int max, double after_ms);
+uint64_t madeira_last_visible_present_ns(void);
 /* 0 = off, 1 = timing, 2 = timing and power. */
 void winios_set_load_trace(int mode);
 int winios_load_trace_active(void);

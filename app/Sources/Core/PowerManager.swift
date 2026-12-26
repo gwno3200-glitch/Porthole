@@ -33,7 +33,7 @@ enum PowerMode: Int, CaseIterable {
         case .balanced: "30 FPS"
         case .saver: "30 FPS + Eco"
         case .auto: "60 FPS, steady 30 when the phone slows down"
-        case .sustained: "30 FPS with adaptive Eco"
+        case .sustained: "30 FPS with adaptive Eco and short loading boosts"
         }
     }
 }
@@ -47,6 +47,9 @@ final class PowerManager {
     private(set) var thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     private var running = false
     private var sustained = SustainedFramePolicy()
+    private var loading = SustainedLoadPolicy()
+    private var loadTimer: Timer?
+    private var loadResources: porthole_process_resources?
 
     private init() {
         let stored = UserDefaults.standard.object(forKey: key) as? Int
@@ -60,8 +63,12 @@ final class PowerManager {
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.stopSustainedAssist()
         }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.startLoadMonitor()
+        }
         NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
             if ProcessInfo.processInfo.isLowPowerModeEnabled { self?.stopSustainedAssist() }
+            else { self?.startLoadMonitor() }
         }
     }
 
@@ -170,6 +177,7 @@ final class PowerManager {
         stopSustainedAssist()
         running = false; sessionMode = nil; sessionKeepHot = nil; autoCool = false; coolRounds = 0
         sustained = SustainedFramePolicy()
+        loading = SustainedLoadPolicy()
         DispatchQueue.main.async { ProMotionHold.shared.setPerformance(false) }
     }
 
@@ -180,30 +188,104 @@ final class PowerManager {
 
     func observeSustainedFrames(seconds: Double, fps: Double, cpuPercent: Double, joules: Double, cpuUnderPressure: Bool) {
         guard chosen == .sustained else { return }
-        guard canAssist, !cpuUnderPressure else { stopSustainedAssist(); return }
+        guard canAssist else { stopSustainedAssist(); return }
+        if cpuUnderPressure {
+            interruptLoading()
+            if sustained.assisting {
+                sustained.stop()
+                applySustainedEco()
+            }
+            return
+        }
         let wasAssisting = sustained.assisting
-        sustained.sample(seconds: seconds, fps: fps, cpuPercent: cpuPercent, joules: joules)
+        sustained.sample(seconds: seconds, fps: loading.boosting ? 0 : fps, cpuPercent: cpuPercent, joules: joules)
         guard wasAssisting != sustained.assisting else { return }
         applySustainedEco()
         LogStore.shared.log(String(format: "[sustained] %@ at %.1f FPS, CPU %.2f W", sustained.assisting ? "testing faster QoS" : "returned to Eco",
                                    fps, joules / max(0.001, seconds)))
     }
 
-    private func stopSustainedAssist() {
-        let wasAssisting = sustained.assisting
+    private func stopSustainedAssist(updateEco: Bool = true) {
+        loadTimer?.invalidate()
+        loadTimer = nil
+        let wasAssisting = sustained.assisting || loading.boosting
         sustained.stop()
-        if wasAssisting && running && chosen == .sustained { applySustainedEco() }
+        interruptLoading(updateEco: false)
+        if updateEco && wasAssisting && running && chosen == .sustained { applySustainedEco() }
     }
 
     private func applySustainedEco() {
-        madeira_set_eco(sustained.assisting ? 0 : 1)
+        let eco: Int32 = sustained.assisting || loading.boosting ? 0 : 1
+        guard madeira_get_eco() != eco else { return }
+        madeira_set_eco(eco)
         NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
+
+    private func startLoadMonitor() {
+        guard canAssist, loadTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.pollLoading() }
+        timer.tolerance = 0.025
+        RunLoop.main.add(timer, forMode: .common)
+        loadTimer = timer
+    }
+
+    private func pollLoading() {
+        guard canAssist else { stopSustainedAssist(); return }
+        let lastPresent = madeira_last_visible_present_ns()
+        let tick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let now = Double(tick) / 1e9
+        let age = lastPresent > 0 && lastPresent <= tick ? Double(tick - lastPresent) / 1e9 : nil
+        var work: SustainedLoadPolicy.Work?
+        if loading.needsWork(at: now, frameAge: age) {
+            let clamped = MainActor.assumeIsolated { CPUClampMonitor.shared.state == .clamped }
+            guard !clamped, clamp_thermal_pressure() <= 0 else { interruptLoading(); return }
+            var current = porthole_process_resources()
+            if porthole_read_process_resources(&current) == 0 {
+                if let previous = loadResources {
+                    let ms = current.wall_ms - previous.wall_ms
+                    if (100...750).contains(ms), current.cpu_ms >= previous.cpu_ms, current.energy_nj >= previous.energy_nj {
+                        work = .init(cpuPercent: 100 * (current.cpu_ms - previous.cpu_ms) / ms,
+                                     joules: Double(current.energy_nj - previous.energy_nj) / 1e9)
+                    }
+                }
+                loadResources = current
+            } else {
+                loadResources = nil
+            }
+        } else {
+            loadResources = nil
+        }
+        guard let change = loading.poll(now: now, frameAge: age, work: work) else { return }
+        switch change {
+        case .began:
+            sustained.stop()
+            LogStore.shared.log(String(format: "[load-boost] start uptime_ms=%.3f gap_ms=%.0f cpu_pct=%.0f cap=30",
+                                       now * 1000, (age ?? 0) * 1000, work?.cpuPercent ?? 0))
+        case .ended:
+            logLoadEnd(change, at: now)
+        }
+        applySustainedEco()
+    }
+
+    private func interruptLoading(updateEco: Bool = true) {
+        loadResources = nil
+        let now = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9
+        if let change = loading.interrupt(at: now) {
+            logLoadEnd(change, at: now)
+            if updateEco { applySustainedEco() }
+        }
+    }
+
+    private func logLoadEnd(_ change: SustainedLoadPolicy.Change, at now: Double) {
+        guard case let .ended(reason, seconds, joules) = change else { return }
+        LogStore.shared.log(String(format: "[load-boost] end uptime_ms=%.3f reason=%@ duration_ms=%.0f cpu_J=%.3f",
+                                   now * 1000, reason.rawValue, seconds * 1000, joules))
     }
 
     private func apply() {
         defer { NotificationCenter.default.post(name: Self.didChange, object: nil) }
         guard running else { return }
-        if !canAssist { sustained.stop() }
+        if canAssist { startLoadMonitor() } else { stopSustainedAssist(updateEco: false) }
         let mode = effective
         // Performance: present as fast as the screen refreshes (mode 0, "MAX") when it goes above 60 Hz, otherwise locked 60. The screen is held at its maximum rate to match.
         let fast = PowerMode.screenMaxFPS > 60
@@ -213,7 +295,7 @@ final class PowerManager {
         let hold = mode == .performance && fast && !autoBurst
         DispatchQueue.main.async { ProMotionHold.shared.setPerformance(hold) }
         madeira_set_display_max_fps(Int32(UIScreen.main.maximumFramesPerSecond), 0)
-        let eco = mode == .saver || (mode == .sustained && !sustained.assisting)
+        let eco = mode == .saver || (mode == .sustained && !sustained.assisting && !loading.boosting)
         madeira_set_eco(eco ? 1 : 0)
         LogStore.shared.log("[power] mode \(mode.title) (chosen \(chosen.title), thermal \(thermalName)): cap \(cap == 3 ? "30" : cap == 0 ? "\(PowerMode.screenMaxFPS) (screen maximum)" : "60") FPS, eco \(eco ? "on" : "off")")
     }

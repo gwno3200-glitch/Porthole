@@ -349,6 +349,8 @@ struct LogPage: View {
             }
         }
         .sheet(isPresented: $reading) { TextReaderSheet(title: "Log", text: text, monospaced: true, scope: scope) { reading = false } }
+        .onAppear { store.setDisplayActive(true) }
+        .onDisappear { store.setDisplayActive(false) }
     }
 }
 
