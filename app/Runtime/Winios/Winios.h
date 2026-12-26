@@ -135,7 +135,12 @@ struct madeira_frame_gap {
     double start_ms, end_ms;
 };
 int madeira_frame_gaps(struct madeira_frame_gap *out, int max, double after_ms);
-uint64_t madeira_last_visible_present_ns(void);
+struct madeira_visible_present {
+    uint64_t when_ns;
+    uint32_t pid, tid;
+};
+struct madeira_visible_present madeira_last_visible_present(void);
+void winios_note_metal_owner(const void *layer, void *hwnd);
 /* 0 = off, 1 = timing, 2 = timing and power. */
 void winios_set_load_trace(int mode);
 int winios_load_trace_active(void);

@@ -4,6 +4,14 @@
 /// A stopped visible surface and sustained CPU use can signal a synchronous load.
 /// Use uptime throughout so a system clock change cannot extend a boost.
 struct SustainedLoadPolicy {
+    enum Headroom {
+        case cool, warm
+
+        var seconds: Double { self == .cool ? 6 : 5 }
+        var joules: Double { self == .cool ? 14 : 10 }
+        var rechargeWatts: Double { self == .cool ? 0.45 : 0.30 }
+    }
+
     struct Work {
         let cpuPercent: Double
         let joules: Double
@@ -15,6 +23,7 @@ struct SustainedLoadPolicy {
         case timeLimit = "time-limit"
         case energyLimit = "energy-limit"
         case interrupted
+        case targetUnavailable = "target-unavailable"
     }
 
     enum Change {
@@ -22,7 +31,7 @@ struct SustainedLoadPolicy {
         case ended(Stop, seconds: Double, joules: Double)
     }
 
-    private static let maxJoules = 4.0
+    private static let maxJoules = Headroom.cool.joules
     private var credit = Self.maxJoules
     private var readyAt = 0.0
     private var lastTick: Double?
@@ -30,14 +39,15 @@ struct SustainedLoadPolicy {
     private var started: Double?
     private var spent = 0.0
     private var quietTicks = 0
+    private var resumedTicks = 0
 
     var boosting: Bool { started != nil }
 
     func needsWork(at now: Double, frameAge: Double?) -> Bool {
-        boosting || (freshTicks >= 2 && now >= readyAt && credit >= 3 && Self.isStalled(frameAge))
+        boosting || (freshTicks >= 2 && now >= readyAt && credit >= 4 && Self.isStalled(frameAge))
     }
 
-    mutating func poll(now: Double, frameAge: Double?, work: Work?) -> Change? {
+    mutating func poll(now: Double, frameAge: Double?, work: Work?, headroom: Headroom) -> Change? {
         defer { lastTick = now }
         if let lastTick, !(0.10...0.75).contains(now - lastTick) {
             return interrupt(at: now)
@@ -51,14 +61,16 @@ struct SustainedLoadPolicy {
             spent += work.joules
             credit = max(0, credit - work.joules)
             if frameAge == nil { return finish(.interrupted, at: now) }
-            if let frameAge, now - frameAge > started { return finish(.framesResumed, at: now) }
-            if now - started >= 4 { return finish(.timeLimit, at: now) }
-            if credit == 0 { return finish(.energyLimit, at: now) }
+            // A loading screen can emit one frame between two long stalls.
+            resumedTicks = recentFrame ? resumedTicks + 1 : 0
+            if resumedTicks >= 2 { return finish(.framesResumed, at: now) }
+            if now - started >= headroom.seconds { return finish(.timeLimit, at: now) }
+            if credit == 0 || spent >= headroom.joules { return finish(.energyLimit, at: now) }
             quietTicks = work.cpuPercent < 45 ? quietTicks + 1 : 0
             if quietTicks >= 2 { return finish(.cpuIdle, at: now) }
             return nil
         }
-        credit = min(Self.maxJoules, credit + interval * 0.35)
+        credit = min(Self.maxJoules, credit + interval * headroom.rechargeWatts)
         if recentFrame {
             freshTicks = min(freshTicks + 1, 2)
             return nil
@@ -69,14 +81,15 @@ struct SustainedLoadPolicy {
         started = now
         spent = 0
         quietTicks = 0
+        resumedTicks = 0
         freshTicks = 0
         return .began
     }
 
-    mutating func interrupt(at now: Double) -> Change? {
+    mutating func interrupt(at now: Double, reason: Stop = .interrupted) -> Change? {
         lastTick = nil
         freshTicks = 0
-        return finish(.interrupted, at: now)
+        return finish(reason, at: now)
     }
 
     private mutating func finish(_ reason: Stop, at now: Double) -> Change? {

@@ -1705,6 +1705,7 @@ uint64_t madeira_shown_frame_count(void) {
 
 @interface MadeiraWindowMetalLayer : CAMetalLayer
 @property (nonatomic) uintptr_t madeiraHwnd;
+@property (nonatomic) uint64_t madeiraOwner;
 - (void)madeiraSetWindowHidden:(BOOL)hidden;
 - (BOOL)madeiraWindowHidden;
 @end
@@ -1772,16 +1773,45 @@ uint64_t madeira_shown_frame_count(void) {
 static struct { uintptr_t key; unsigned long long ns; } g_frame_ring[MADEIRA_FRAME_RING];
 static unsigned long long g_frame_head;
 static os_unfair_lock g_frame_lock = OS_UNFAIR_LOCK_INIT;
-uint64_t madeira_last_visible_present_ns(void) {
+static uint64_t g_frame_owner, g_fullscreen_owner;
+static uintptr_t g_fullscreen_layer;
+
+/* The view is created on a Wine thread. Look up the window owner once, since
+ * DXMT can present on an encoding worker that does not run the game loop. */
+void winios_note_metal_owner(const void *layer, void *hwnd) {
+    extern uint32_t get_window_thread(void *, uint32_t *);
+    extern uint32_t RtlGetLastWin32Error(void);
+    extern void RtlSetLastWin32Error(uint32_t);
+    extern pthread_key_t ios_teb_tls_key;
+    extern int ios_teb_tls_key_created;
+    if (!layer || !hwnd || !ios_teb_tls_key_created || !pthread_getspecific(ios_teb_tls_key)) return;
+    uint32_t pid = 0, last_error = RtlGetLastWin32Error();
+    uint32_t tid = get_window_thread(hwnd, &pid);
+    if (!tid) RtlSetLastWin32Error(last_error);
+    uint64_t owner = ((uint64_t)pid << 32) | tid;
+    id l = (__bridge id)layer;
+    os_unfair_lock_lock(&g_frame_lock);
+    if ([l isKindOfClass:[MadeiraWindowMetalLayer class]]) {
+        [(MadeiraWindowMetalLayer *)l setMadeiraOwner:owner];
+    } else {
+        g_fullscreen_layer = (uintptr_t)layer;
+        g_fullscreen_owner = owner;
+    }
+    os_unfair_lock_unlock(&g_frame_lock);
+}
+
+struct madeira_visible_present madeira_last_visible_present(void) {
     os_unfair_lock_lock(&g_frame_lock);
     uint64_t last = g_frame_head ? g_frame_ring[(g_frame_head - 1) % MADEIRA_FRAME_RING].ns : 0;
+    struct madeira_visible_present result = {last, (uint32_t)(g_frame_owner >> 32), (uint32_t)g_frame_owner};
     os_unfair_lock_unlock(&g_frame_lock);
-    return last;
+    return result;
 }
 
 static void winios_frame_times_reset(void) {
     os_unfair_lock_lock(&g_frame_lock);
     g_frame_head = 0;
+    g_frame_owner = g_fullscreen_owner = g_fullscreen_layer = 0;
     os_unfair_lock_unlock(&g_frame_lock);
 }
 void madeira_frame_mark(const void *layer) {
@@ -1793,8 +1823,11 @@ void madeira_frame_mark(const void *layer) {
     });
     if (!on || !layer) return;
     id l = (__bridge id)layer;
-    if ([l isKindOfClass:[MadeiraWindowMetalLayer class]] && [(MadeiraWindowMetalLayer *)l madeiraWindowHidden]) return;
+    BOOL window = [l isKindOfClass:[MadeiraWindowMetalLayer class]];
+    if (window && [(MadeiraWindowMetalLayer *)l madeiraWindowHidden]) return;
     os_unfair_lock_lock(&g_frame_lock);
+    g_frame_owner = window ? [(MadeiraWindowMetalLayer *)l madeiraOwner] :
+        g_fullscreen_layer == (uintptr_t)layer ? g_fullscreen_owner : 0;
     unsigned slot = (unsigned)(g_frame_head++ % MADEIRA_FRAME_RING);
     g_frame_ring[slot].key = (uintptr_t)layer;
     g_frame_ring[slot].ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

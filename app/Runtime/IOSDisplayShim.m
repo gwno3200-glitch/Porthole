@@ -173,6 +173,7 @@ extern CAMetalLayer *winios_vulkan_layer_for_hwnd(void *hwnd);
 // Game sessions: the window a swapchain presents from is the game's own;
 // Winios.m's game-mode window overlay must not draw its GDI bits.
 extern void winios_note_game_metal_hwnd(void *hwnd);
+extern void winios_note_metal_owner(const void *layer, void *hwnd);
 // Both kinds of session: the driver logs what happens to a swapchain's window
 // ([swap-win] lines, Winios.m / driver_ios.c).
 extern void winios_note_swapchain_hwnd(void *hwnd);
@@ -219,6 +220,7 @@ static macdrv_metal_view my_view_create_metal_view(macdrv_view v, macdrv_metal_d
     winios_note_swapchain_hwnd((void *)v);   /* [swap-win] */
     CAMetalLayer *layer = madeira_display_layer_for_hwnd((void *)v);
     if (!layer) return NULL;
+    winios_note_metal_owner((__bridge const void *)layer, (void *)v);
     if (madeira_desktop_mode()) {
         fprintf(stderr, "[madeira-display] desktop metal view for hwnd=%p layer=%p\n", (void *)v, layer);
         fflush(stderr);

@@ -48,6 +48,12 @@ print("PASS: sustained frame detection, FPS feedback, energy budget, cooldown an
 let working = SustainedLoadPolicy.Work(cpuPercent: 103, joules: 0.35)
 let idleWork = SustainedLoadPolicy.Work(cpuPercent: 25, joules: 0.08)
 
+extension SustainedLoadPolicy {
+    mutating func poll(now: Double, frameAge: Double?, work: Work?) -> Change? {
+        poll(now: now, frameAge: frameAge, work: work, headroom: .cool)
+    }
+}
+
 func startLoad(_ policy: inout SustainedLoadPolicy, from t: Double = 0) {
     _ = policy.poll(now: t, frameAge: 0.025, work: nil)
     _ = policy.poll(now: t + 0.25, frameAge: 0.025, work: nil)
@@ -79,13 +85,17 @@ precondition(!noLoad.boosting, "disk waiting and an old still frame do not boost
 
 var loads = SustainedLoadPolicy()
 startLoad(&loads)
-expectEnd(loads.poll(now: 1, frameAge: 0.22, work: working), .framesResumed)
-precondition(!loads.boosting, "one new visible frame returns to Eco")
-_ = loads.poll(now: 1.25, frameAge: 0.02, work: working)
+_ = loads.poll(now: 1, frameAge: 0.02, work: working)
+_ = loads.poll(now: 1.25, frameAge: 0.27, work: working)
+precondition(loads.boosting, "an isolated loading frame does not end the boost")
 _ = loads.poll(now: 1.5, frameAge: 0.02, work: working)
-_ = loads.poll(now: 1.75, frameAge: 0.27, work: working)
+expectEnd(loads.poll(now: 1.75, frameAge: 0.02, work: working), .framesResumed)
+precondition(!loads.boosting, "continued frames restore the usual priority")
+_ = loads.poll(now: 2, frameAge: 0.02, work: working)
+_ = loads.poll(now: 2.25, frameAge: 0.02, work: working)
+_ = loads.poll(now: 2.5, frameAge: 0.27, work: working)
 precondition(!loads.boosting, "the next transition cannot bypass the cooldown")
-_ = loads.interrupt(at: 2)
+_ = loads.interrupt(at: 2.75)
 startLoad(&loads, from: 10)
 expectEnd(loads.interrupt(at: 10.9), .interrupted)
 precondition(!loads.boosting, "power, thermal and lifecycle guards can cancel immediately")
@@ -97,22 +107,35 @@ expectEnd(quiet.poll(now: 1.25, frameAge: 1.02, work: idleWork), .cpuIdle)
 
 var costly = SustainedLoadPolicy()
 startLoad(&costly)
-_ = costly.poll(now: 1, frameAge: 0.77, work: .init(cpuPercent: 220, joules: 2.5))
-expectEnd(costly.poll(now: 1.25, frameAge: 1.02, work: .init(cpuPercent: 220, joules: 2)), .energyLimit)
+for i in 0..<5 {
+    _ = costly.poll(now: 1 + Double(i) / 4, frameAge: 0.77 + Double(i) / 4,
+                    work: .init(cpuPercent: 220, joules: 1.8), headroom: .warm)
+}
+precondition(costly.boosting, "a warm load may keep boosting above the old 4 joule cap")
+expectEnd(costly.poll(now: 2.25, frameAge: 2.02,
+                      work: .init(cpuPercent: 220, joules: 1.2), headroom: .warm), .energyLimit)
 
 var long = SustainedLoadPolicy()
 startLoad(&long)
-for i in 0..<15 {
+for i in 0..<23 {
     _ = long.poll(now: 1 + Double(i) / 4, frameAge: 0.77 + Double(i) / 4,
                   work: .init(cpuPercent: 100, joules: 0.1))
 }
-expectEnd(long.poll(now: 4.75, frameAge: 4.52, work: working), .timeLimit)
-_ = long.interrupt(at: 5)
+expectEnd(long.poll(now: 6.75, frameAge: 6.52, work: working), .timeLimit)
+_ = long.interrupt(at: 7)
 for i in 0..<36 {
-    _ = long.poll(now: 5.25 + Double(i) / 4, frameAge: 5 + Double(i) / 4, work: working)
+    _ = long.poll(now: 7.25 + Double(i) / 4, frameAge: 7 + Double(i) / 4, work: working)
 }
 precondition(!long.boosting, "a single unfinished load does not keep rearming")
-startLoad(&long, from: 14.5)
-expectEnd(long.poll(now: 17, frameAge: 2.77, work: working), .interrupted)
+startLoad(&long, from: 16.5)
+expectEnd(long.poll(now: 19, frameAge: 2.77, work: working), .interrupted)
+
+var warm = SustainedLoadPolicy()
+startLoad(&warm)
+for i in 0..<19 {
+    _ = warm.poll(now: 1 + Double(i) / 4, frameAge: 0.77 + Double(i) / 4,
+                  work: .init(cpuPercent: 100, joules: 0.1), headroom: .warm)
+}
+expectEnd(warm.poll(now: 5.75, frameAge: 5.52, work: working, headroom: .warm), .timeLimit)
 
 print("PASS: loading detection, automatic Eco restore, repeat transitions, energy and time limits, stale frames and lifecycle interruption")

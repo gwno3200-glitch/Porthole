@@ -14,6 +14,7 @@ int madeira_metal_gate_install(void);
 #import "IOSDisplayShim.h"
 #import "Winios/Winios.h"
 #import "Winios/GameCapture.h"      // Discord Go Live: the game window's own picture
+#import "LoadingQoS.h"
 #import "Winios/WiniosCursor.h"
 #import "Winios/WiniosGamepad.h"
 #include "itch_rar.h"      // Sources/Itch: the .rar reader for itch.io downloads (over the system libarchive)
