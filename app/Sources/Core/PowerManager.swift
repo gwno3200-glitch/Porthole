@@ -226,7 +226,7 @@ final class PowerManager {
                 cpuPercent = (thread.cpu_ms - before.cpu_ms) / (seconds * 10)
             }
         }
-        if frameHostThread != 0 && frameHostThread != thread.host_tid {
+        if frameHostThread != 0 && frameHostThread != frameBaseline?.thread?.host_tid {
             sustained.stop()
             releaseFrameQoS()
             return
@@ -344,6 +344,7 @@ final class PowerManager {
             let status = porthole_load_qos_begin(present.pid, present.tid, hostThread)
             guard status == 0 else {
                 _ = loading.interrupt(at: now, reason: .targetUnavailable)
+                stopFrameAssist()
                 LogStore.shared.log(String(format: "[load-boost] skipped uptime_ms=%.3f pid=%04x tid=%04x qos_error=%d",
                                            now * 1000, present.pid, present.tid, status))
                 return
