@@ -52,6 +52,7 @@ final class PowerManager {
     private var loadResources: porthole_process_resources?
     private var loadOwner: UInt64 = 0
     private var loadHostThread: UInt64 = 0
+    private var loadStartup = SustainedLoadPolicy.Startup()
 
     private init() {
         let stored = UserDefaults.standard.object(forKey: key) as? Int
@@ -180,6 +181,8 @@ final class PowerManager {
         running = false; sessionMode = nil; sessionKeepHot = nil; autoCool = false; coolRounds = 0
         sustained = SustainedFramePolicy()
         loading = SustainedLoadPolicy()
+        loadOwner = 0
+        loadStartup = SustainedLoadPolicy.Startup()
         DispatchQueue.main.async { ProMotionHold.shared.setPerformance(false) }
     }
 
@@ -214,7 +217,7 @@ final class PowerManager {
         loadTimer?.invalidate()
         loadTimer = nil
         interruptLoading()
-        loadOwner = 0
+        loadStartup.breakCadence()
     }
 
     private func stopSustainedAssist() {
@@ -244,12 +247,19 @@ final class PowerManager {
         if owner != loadOwner {
             interruptLoading()
             loadOwner = owner
+            loadStartup = SustainedLoadPolicy.Startup()
         }
         guard present.pid != 0, present.tid != 0 else { return }
         let tick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let now = Double(tick) / 1e9
         let lastPresent = present.when_ns
         let age = lastPresent > 0 && lastPresent <= tick ? Double(tick - lastPresent) / 1e9 : nil
+        let wasReady = loadStartup.ready
+        guard loadStartup.observe(now: now, frame: Double(lastPresent) / 1e9) else { return }
+        if !wasReady {
+            LogStore.shared.log(String(format: "[load-boost] armed uptime_ms=%.3f pid=%04x tid=%04x (startup complete)",
+                                       now * 1000, present.pid, present.tid))
+        }
         var headroom: SustainedLoadPolicy.Headroom = thermal == .nominal ? .cool : .warm
         var work: SustainedLoadPolicy.Work?
         if loading.needsWork(at: now, frameAge: age) {

@@ -4,6 +4,35 @@
 /// A stopped visible surface and sustained CPU use can signal a synchronous load.
 /// Use uptime throughout so a system clock change cannot extend a boost.
 struct SustainedLoadPolicy {
+    /// A splash or video can present briefly before its media pipeline is ready.
+    /// Arm once per window owner after its startup window and sustained rendering.
+    struct Startup {
+        private var firstFrame: Double?
+        private var lastFrame: Double?
+        private var stableSince: Double?
+        private(set) var ready = false
+
+        mutating func observe(now: Double, frame: Double) -> Bool {
+            if ready { return true }
+            guard frame > 0, (0..<0.18).contains(now - frame) else {
+                breakCadence()
+                return false
+            }
+            if firstFrame == nil { firstFrame = frame }
+            guard let firstFrame, frame - firstFrame >= 12 else { return false }
+            if let lastFrame, frame - lastFrame > 0.45 { breakCadence() }
+            if stableSince == nil { stableSince = frame }
+            lastFrame = frame
+            ready = stableSince.map { frame - $0 >= 1 } ?? false
+            return ready
+        }
+
+        mutating func breakCadence() {
+            stableSince = nil
+            lastFrame = nil
+        }
+    }
+
     enum Headroom {
         case cool, warm
 

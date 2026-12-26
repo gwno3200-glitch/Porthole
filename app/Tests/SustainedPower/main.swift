@@ -45,6 +45,27 @@ precondition(!interrupted.assisting, "foreground and heat guards can immediately
 
 print("PASS: sustained frame detection, FPS feedback, energy budget, cooldown and interruption")
 
+var startup = SustainedLoadPolicy.Startup()
+let firstFrame = 350_000.0
+for quarter in 0..<14 {
+    let frame = firstFrame + Double(quarter) / 4
+    precondition(!startup.observe(now: frame + 0.02, frame: frame))
+}
+// In the 994 startup trace a half-second gap appeared during the logo setup.
+precondition(!startup.observe(now: firstFrame + 3.781, frame: firstFrame + 3.25))
+// Passing the grace interval while the logo is stuck does not arm the policy.
+precondition(!startup.observe(now: firstFrame + 20, frame: firstFrame + 9))
+precondition(!startup.observe(now: firstFrame + 21.02, frame: firstFrame + 21))
+precondition(!startup.observe(now: firstFrame + 21.52, frame: firstFrame + 21))
+for quarter in 0..<4 {
+    let frame = firstFrame + 22 + Double(quarter) / 4
+    precondition(!startup.observe(now: frame + 0.02, frame: frame))
+}
+precondition(startup.observe(now: firstFrame + 23.02, frame: firstFrame + 23))
+startup.breakCadence()
+precondition(startup.observe(now: firstFrame + 50, frame: firstFrame + 23),
+             "an already armed game remains armed after a background trip")
+
 let working = SustainedLoadPolicy.Work(cpuPercent: 103, joules: 0.35)
 let idleWork = SustainedLoadPolicy.Work(cpuPercent: 25, joules: 0.08)
 
