@@ -318,9 +318,10 @@ final class Telemetry {
                 traceStallStage = stage
                 var thread = porthole_load_thread_sample()
                 let status = porthole_load_qos_sample(last.pid, last.tid, &thread)
-                LogStore.shared.log(String(format: "[present-stall] start_ms=%.3f observed_ms=%.3f age_ms=%.0f pid=%04x tid=%04x cpu_pct=%.0f owner_host_tid=%llu owner_cpu_ms=%.1f owner_state=%d owner_status=%d",
+                let metrics = String(format: "[present-stall] start_ms=%.3f observed_ms=%.3f age_ms=%.0f pid=%04x tid=%04x cpu_pct=%.0f owner_host_tid=%llu owner_cpu_ms=%.1f owner_state=%d owner_status=%d",
                                            lastMs, nowMs, age, last.pid, last.tid, s.cpuPercent,
-                                           thread.host_tid, thread.cpu_ms, thread.run_state, status))
+                                           thread.host_tid, thread.cpu_ms, thread.run_state, status)
+                LogStore.shared.log(metrics + " " + PowerManager.shared.loadTracePowerState)
             }
             let after = traceThroughMs
             let count = Int(frameGaps.withUnsafeMutableBufferPointer {

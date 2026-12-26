@@ -59,24 +59,33 @@ print("PASS: sustained frame detection, FPS feedback, energy budget, cooldown an
 
 var startup = SustainedLoadPolicy.Startup()
 let firstFrame = 350_000.0
-for quarter in 0..<14 {
+for quarter in 0..<120 {
     let frame = firstFrame + Double(quarter) / 4
     precondition(!startup.observe(now: frame + 0.02, frame: frame))
 }
-// In the 994 startup trace a half-second gap appeared during the logo setup.
-precondition(!startup.observe(now: firstFrame + 3.781, frame: firstFrame + 3.25))
-// Passing the grace interval while the logo is stuck does not arm the policy.
-precondition(!startup.observe(now: firstFrame + 20, frame: firstFrame + 9))
-precondition(!startup.observe(now: firstFrame + 21.02, frame: firstFrame + 21))
-precondition(!startup.observe(now: firstFrame + 21.52, frame: firstFrame + 21))
-for quarter in 0..<4 {
-    let frame = firstFrame + 22 + Double(quarter) / 4
-    precondition(!startup.observe(now: frame + 0.02, frame: frame))
-}
-precondition(startup.observe(now: firstFrame + 23.02, frame: firstFrame + 23))
+precondition(startup.observe(now: firstFrame + 30.02, frame: firstFrame + 30))
 startup.breakCadence()
-precondition(startup.observe(now: firstFrame + 50, frame: firstFrame + 23),
+precondition(startup.observe(now: firstFrame + 50, frame: firstFrame + 30),
              "an already armed game remains armed after a background trip")
+
+// An old surface can be present for a long time before a short studio logo.
+// Neither the time spent on the old frame nor the six-second movie is
+// enough to arm acceleration for the loading gap immediately afterward.
+var delayedLogo = SustainedLoadPolicy.Startup()
+precondition(!delayedLogo.observe(now: firstFrame + 0.02, frame: firstFrame))
+precondition(!delayedLogo.observe(now: firstFrame + 40, frame: firstFrame))
+for quarter in 0...24 {
+    let frame = firstFrame + 41 + Double(quarter) / 4
+    precondition(!delayedLogo.observe(now: frame + 0.02, frame: frame))
+}
+precondition(!delayedLogo.observe(now: firstFrame + 47.12, frame: firstFrame + 47),
+             "re-observing the same frame must not advance startup")
+precondition(!delayedLogo.observe(now: firstFrame + 47.54, frame: firstFrame + 47))
+for quarter in 0..<32 {
+    let frame = firstFrame + 49 + Double(quarter) / 4
+    precondition(!delayedLogo.observe(now: frame + 0.02, frame: frame))
+}
+precondition(delayedLogo.observe(now: firstFrame + 57.02, frame: firstFrame + 57))
 
 let working = SustainedLoadPolicy.Work(cpuPercent: 103, joules: 0.35)
 let idleWork = SustainedLoadPolicy.Work(cpuPercent: 25, joules: 0.08)

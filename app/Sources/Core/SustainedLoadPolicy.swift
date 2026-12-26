@@ -4,9 +4,11 @@
 /// A stopped visible surface and sustained CPU use can signal a synchronous load.
 /// Use uptime throughout so a system clock change cannot extend a boost.
 struct SustainedLoadPolicy {
-    /// A splash or video can present briefly before its media pipeline is ready.
-    /// Arm once per window owner after its startup window and sustained rendering.
+    /// The first frames can come from a splash. A brief resumption can also
+    /// belong to the startup movie itself, rather than to interactive play.
     struct Startup {
+        private static let warmup: Double = 30
+        private static let stablePlayback: Double = 8
         private var firstFrame: Double?
         private var lastFrame: Double?
         private var stableSince: Double?
@@ -19,11 +21,17 @@ struct SustainedLoadPolicy {
                 return false
             }
             if firstFrame == nil { firstFrame = frame }
-            guard let firstFrame, frame - firstFrame >= 12 else { return false }
-            if let lastFrame, frame - lastFrame > 0.45 { breakCadence() }
+            if let lastFrame {
+                // Only a new frame advances the cadence. Clock jumps and
+                // missed monitor ticks cannot make a still image qualify.
+                if frame == lastFrame { return false }
+                if !(0...0.45).contains(frame - lastFrame) { breakCadence() }
+            }
             if stableSince == nil { stableSince = frame }
             lastFrame = frame
-            ready = stableSince.map { frame - $0 >= 1 } ?? false
+            if let firstFrame, let stableSince {
+                ready = frame - firstFrame >= Self.warmup && frame - stableSince >= Self.stablePlayback
+            }
             return ready
         }
 

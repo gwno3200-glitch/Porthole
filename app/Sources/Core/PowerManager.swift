@@ -197,6 +197,10 @@ final class PowerManager {
 
     private var canAssistFrames: Bool { canMonitorLoad && thermal == .nominal }
 
+    var loadTracePowerState: String {
+        "startup_ready=\(loadStartup.ready ? 1 : 0) load_qos=\(loadHostThread) frame_qos=\(frameHostThread) eco=\(madeira_get_eco())"
+    }
+
     func observeSustainedFrames(seconds: Double, joules: Double, cpuUnderPressure: Bool) {
         guard canAssistFrames, loadStartup.ready, !cpuUnderPressure, (0.5...2.5).contains(seconds) else {
             stopFrameAssist()
