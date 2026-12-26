@@ -4,7 +4,7 @@ PORTHOLE_ENGINE_MADEIRA = 5fda6a0
 PORTHOLE_ENGINE_REVISION = 9
 PORTHOLE_ENGINE_ID = 5fda6a0-r9
 // The inputs this engine was recorded from; tools/engine.sh check compares against them.
-PORTHOLE_ENGINE_INPUTS = d89e7ec109bc6308c1354aa9124a728202ac253e1221338b647f6bb211350317
+PORTHOLE_ENGINE_INPUTS = 35eb31aad4d3f9e1a41a5cc6cc81cd8bd53837e210c75a276778e0d3f4710a1b
 
 // SHA-256 pinned base pack, before applying the PE overlays.
 PORTHOLE_ENGINE_PACK_ID = f8ceca8-r0

@@ -49,7 +49,7 @@ final class PowerManager {
     private var sustained = SustainedFramePolicy()
     private var loading = SustainedLoadPolicy()
     private var loadTimer: Timer?
-    private var loadResources: porthole_process_resources?
+    private var loadResources: (process: porthole_process_resources, thread: porthole_load_thread_sample)?
     private var loadOwner: UInt64 = 0
     private var loadHostThread: UInt64 = 0
     private var loadStartup = SustainedLoadPolicy.Startup()
@@ -262,6 +262,8 @@ final class PowerManager {
         }
         var headroom: SustainedLoadPolicy.Headroom = thermal == .nominal ? .cool : .warm
         var work: SustainedLoadPolicy.Work?
+        var hostThread: UInt64 = 0
+        var processCPU = 0.0
         if loading.needsWork(at: now, frameAge: age) {
             let clamped = MainActor.assumeIsolated { CPUClampMonitor.shared.state == .clamped }
             let pressure = clamp_thermal_pressure()
@@ -272,15 +274,23 @@ final class PowerManager {
             }
             if lightPressure { headroom = .warm }
             var current = porthole_process_resources()
-            if porthole_read_process_resources(&current) == 0 {
-                if let previous = loadResources {
-                    let ms = current.wall_ms - previous.wall_ms
-                    if (100...750).contains(ms), current.cpu_ms >= previous.cpu_ms, current.energy_nj >= previous.energy_nj {
-                        work = .init(cpuPercent: 100 * (current.cpu_ms - previous.cpu_ms) / ms,
-                                     joules: Double(current.energy_nj - previous.energy_nj) / 1e9)
+            var thread = porthole_load_thread_sample()
+            if porthole_read_process_resources(&current) == 0,
+               porthole_load_qos_sample(present.pid, present.tid, &thread) == 0 {
+                hostThread = thread.host_tid
+                if loading.boosting && hostThread != loadHostThread { interruptLoading(); return }
+                if let previous = loadResources, previous.thread.host_tid == hostThread {
+                    let ms = current.wall_ms - previous.process.wall_ms
+                    if (100...750).contains(ms), thread.cpu_ms >= previous.thread.cpu_ms,
+                       current.energy_nj >= previous.process.energy_nj {
+                        // Workers opening a decoder can use a whole core while the
+                        // window thread is idle. Only its work justifies its boost.
+                        work = .init(cpuPercent: 100 * (thread.cpu_ms - previous.thread.cpu_ms) / ms,
+                                     joules: Double(current.energy_nj - previous.process.energy_nj) / 1e9)
+                        processCPU = max(0, 100 * (current.cpu_ms - previous.process.cpu_ms) / ms)
                     }
                 }
-                loadResources = current
+                loadResources = (current, thread)
             } else {
                 loadResources = nil
             }
@@ -290,17 +300,18 @@ final class PowerManager {
         guard let change = loading.poll(now: now, frameAge: age, work: work, headroom: headroom) else { return }
         switch change {
         case .began:
-            let status = porthole_load_qos_begin(present.pid, present.tid, &loadHostThread)
+            let status = porthole_load_qos_begin(present.pid, present.tid, hostThread)
             guard status == 0 else {
                 _ = loading.interrupt(at: now, reason: .targetUnavailable)
                 LogStore.shared.log(String(format: "[load-boost] skipped uptime_ms=%.3f pid=%04x tid=%04x qos_error=%d",
                                            now * 1000, present.pid, present.tid, status))
                 return
             }
+            loadHostThread = hostThread
             stopFrameAssist()   // only the loading thread should run at higher QoS
-            LogStore.shared.log(String(format: "[load-boost] start uptime_ms=%.3f gap_ms=%.0f cpu_pct=%.0f cap=30 pid=%04x tid=%04x host_tid=%llu qos=override limit_s=%.0f limit_J=%.0f",
+            LogStore.shared.log(String(format: "[load-boost] start uptime_ms=%.3f gap_ms=%.0f cpu_pct=%.0f cap=30 pid=%04x tid=%04x host_tid=%llu qos=override limit_s=%.0f limit_J=%.0f process_cpu_pct=%.0f",
                                        now * 1000, (age ?? 0) * 1000, work?.cpuPercent ?? 0,
-                                       present.pid, present.tid, loadHostThread, headroom.seconds, headroom.joules))
+                                       present.pid, present.tid, loadHostThread, headroom.seconds, headroom.joules, processCPU))
         case .ended:
             endLoadBoost(change, at: now)
         }

@@ -110,6 +110,7 @@ final class Telemetry {
     private var traceThroughMs = 0.0
     private var tracePresents: UInt64 = 0
     private var traceOpenStall: UInt64 = 0
+    private var traceStallStage = 0
     private var sustainedPresents: UInt64?
     private var frameGaps = [madeira_frame_gap](repeating: madeira_frame_gap(), count: 32)
     private var frameIntervals = [UInt32](repeating: 0, count: 2048)
@@ -145,6 +146,7 @@ final class Telemetry {
         traceThroughMs = lastResources?.wall_ms ?? ProcessInfo.processInfo.systemUptime * 1000
         tracePresents = madeira_shown_frame_count()
         traceOpenStall = 0
+        traceStallStage = 0
         sustainedPresents = nil
         sessionFPS = []; sessionHeat = 0; sessionStart = Date()
         let level = Double(UIDevice.current.batteryLevel)
@@ -317,10 +319,16 @@ final class Telemetry {
         if active && traceWasActive {
             let last = madeira_last_visible_present()
             let lastMs = Double(last.when_ns) / 1e6
-            if last.when_ns != 0, last.when_ns != traceOpenStall, nowMs - lastMs >= 1500 {
+            let age = nowMs - lastMs
+            let stage = age >= 6000 ? 2 : age >= 1500 ? 1 : 0
+            if last.when_ns != 0, stage > 0, last.when_ns != traceOpenStall || stage > traceStallStage {
                 traceOpenStall = last.when_ns
-                LogStore.shared.log(String(format: "[present-stall] start_ms=%.3f observed_ms=%.3f age_ms=%.0f pid=%04x tid=%04x cpu_pct=%.0f",
-                                           lastMs, nowMs, nowMs - lastMs, last.pid, last.tid, s.cpuPercent))
+                traceStallStage = stage
+                var thread = porthole_load_thread_sample()
+                let status = porthole_load_qos_sample(last.pid, last.tid, &thread)
+                LogStore.shared.log(String(format: "[present-stall] start_ms=%.3f observed_ms=%.3f age_ms=%.0f pid=%04x tid=%04x cpu_pct=%.0f owner_host_tid=%llu owner_cpu_ms=%.1f owner_state=%d owner_status=%d",
+                                           lastMs, nowMs, age, last.pid, last.tid, s.cpuPercent,
+                                           thread.host_tid, thread.cpu_ms, thread.run_state, status))
             }
             let after = traceThroughMs
             let count = Int(frameGaps.withUnsafeMutableBufferPointer {
