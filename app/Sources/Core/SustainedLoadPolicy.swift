@@ -64,7 +64,7 @@ struct SustainedLoadPolicy {
     }
 
     enum Change {
-        case began
+        case began(followUp: Bool)
         case ended(Stop, seconds: Double, joules: Double)
     }
 
@@ -75,9 +75,14 @@ struct SustainedLoadPolicy {
     private var lastTick: Double?
     private var freshTicks = 0
     private var started: Double?
+    private var startingFrame: UInt64?
+    private var followUp = false
+    private var nextStageFrame: UInt64?
     private var spent = 0.0
-    private var quietTicks = 0
     private var resumedTicks = 0
+
+    static let followUpSeconds = 2.0
+    static let followUpJoules = 4.0
 
     var boosting: Bool { started != nil }
 
@@ -90,11 +95,13 @@ struct SustainedLoadPolicy {
         return credit > Self.minimumLoadCredit
     }
 
-    func needsWork(at now: Double, frameAge: Double?) -> Bool {
-        boosting || (freshTicks >= 2 && now >= readyAt && credit >= Self.minimumLoadCredit && Self.isStalled(frameAge))
+    func needsWork(at now: Double, frameAge: Double?, frame: UInt64? = nil) -> Bool {
+        if boosting { return true }
+        guard now >= readyAt, credit >= Self.minimumLoadCredit else { return false }
+        return canFollowUp(frame: frame, age: frameAge) || (freshTicks >= 2 && Self.isStalled(frameAge))
     }
 
-    mutating func poll(now: Double, frameAge: Double?, work: Work?, headroom: Headroom) -> Change? {
+    mutating func poll(now: Double, frameAge: Double?, work: Work?, headroom: Headroom, frame: UInt64? = nil) -> Change? {
         defer { lastTick = now }
         if let lastTick, !(0.10...0.75).contains(now - lastTick) {
             return interrupt(at: now)
@@ -111,31 +118,43 @@ struct SustainedLoadPolicy {
             // A loading screen can emit one frame between two long stalls.
             resumedTicks = recentFrame ? resumedTicks + 1 : 0
             if resumedTicks >= 2 { return finish(.framesResumed, at: now) }
-            if now - started >= headroom.seconds { return finish(.timeLimit, at: now) }
-            if credit == 0 || spent >= headroom.joules { return finish(.energyLimit, at: now) }
-            quietTicks = work.cpuPercent < 45 ? quietTicks + 1 : 0
-            if quietTicks >= 2 { return finish(.cpuIdle, at: now) }
+            let secondsLimit = followUp ? Self.followUpSeconds : headroom.seconds
+            let joulesLimit = followUp ? Self.followUpJoules : headroom.joules
+            if now - started >= secondsLimit || credit == 0 || spent >= joulesLimit {
+                // A new frame after the first stall can separate two CPU-bound
+                // stages. Keep one retry for that next stage, after recharge.
+                if !followUp, work.cpuPercent >= 80, let frame, let startingFrame, frame > startingFrame,
+                   Self.isStalled(frameAge) {
+                    nextStageFrame = frame
+                }
+                return finish(now - started >= secondsLimit ? .timeLimit : .energyLimit, at: now)
+            }
+            if work.cpuPercent < 45 { return finish(.cpuIdle, at: now) }
             return nil
         }
         credit = min(Self.maxJoules, credit + interval * headroom.rechargeWatts)
+        if !canFollowUp(frame: frame, age: frameAge) { nextStageFrame = nil }
         if recentFrame {
             freshTicks = min(freshTicks + 1, 2)
             return nil
         }
         if !Self.isStalled(frameAge) { freshTicks = 0 }
-        guard needsWork(at: now, frameAge: frameAge), let work, work.cpuPercent.isFinite,
+        guard needsWork(at: now, frameAge: frameAge, frame: frame), let work, work.cpuPercent.isFinite,
               work.cpuPercent >= 80 else { return nil }
         started = now
+        startingFrame = frame
+        followUp = nextStageFrame != nil
+        nextStageFrame = nil
         spent = 0
-        quietTicks = 0
         resumedTicks = 0
         freshTicks = 0
-        return .began
+        return .began(followUp: followUp)
     }
 
     mutating func interrupt(at now: Double, reason: Stop = .interrupted) -> Change? {
         lastTick = nil
         freshTicks = 0
+        nextStageFrame = nil
         return finish(reason, at: now)
     }
 
@@ -145,6 +164,11 @@ struct SustainedLoadPolicy {
         if reason == .interrupted { credit = 0 }
         readyAt = now + 8
         return .ended(reason, seconds: max(0, now - started), joules: spent)
+    }
+
+    private func canFollowUp(frame: UInt64?, age: Double?) -> Bool {
+        guard let nextStageFrame, frame == nextStageFrame, let age else { return false }
+        return (0.18...18).contains(age)
     }
 
     private static func isStalled(_ age: Double?) -> Bool {

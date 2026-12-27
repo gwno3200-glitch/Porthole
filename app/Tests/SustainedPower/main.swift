@@ -165,8 +165,7 @@ precondition(!loads.boosting, "power, thermal and lifecycle guards can cancel im
 
 var quiet = SustainedLoadPolicy()
 startLoad(&quiet)
-_ = quiet.poll(now: 1, frameAge: 0.77, work: idleWork)
-expectEnd(quiet.poll(now: 1.25, frameAge: 1.02, work: idleWork), .cpuIdle)
+expectEnd(quiet.poll(now: 1, frameAge: 0.77, work: idleWork), .cpuIdle)
 
 var costly = SustainedLoadPolicy()
 startLoad(&costly)
@@ -200,5 +199,39 @@ for i in 0..<19 {
                   work: .init(cpuPercent: 100, joules: 0.1), headroom: .warm)
 }
 expectEnd(warm.poll(now: 5.75, frameAge: 5.52, work: working, headroom: .warm), .timeLimit)
+
+var twoStage = SustainedLoadPolicy()
+let costlyCPU = SustainedLoadPolicy.Work(cpuPercent: 96, joules: 1.05)
+_ = twoStage.poll(now: 0, frameAge: 0.02, work: nil, headroom: .warm, frame: 1)
+_ = twoStage.poll(now: 0.25, frameAge: 0.02, work: nil, headroom: .warm, frame: 2)
+_ = twoStage.poll(now: 0.5, frameAge: 0.27, work: nil, headroom: .warm, frame: 2)
+guard case .began(followUp: false)? = twoStage.poll(now: 0.75, frameAge: 0.52,
+                                                    work: costlyCPU, headroom: .warm, frame: 2) else {
+    fatalError("first stage must qualify as a regular load")
+}
+for i in 1..<10 {
+    _ = twoStage.poll(now: 0.75 + Double(i) / 4, frameAge: 0.52 + Double(i) / 4,
+                      work: costlyCPU, headroom: .warm, frame: 2)
+}
+expectEnd(twoStage.poll(now: 3.25, frameAge: 0.3, work: costlyCPU, headroom: .warm, frame: 3), .energyLimit)
+for i in 1..<32 {
+    _ = twoStage.poll(now: 3.25 + Double(i) / 4, frameAge: 0.3 + Double(i) / 4,
+                      work: working, headroom: .warm, frame: 3)
+    precondition(!twoStage.boosting, "the new phase still waits for the cooldown")
+}
+guard case .began(followUp: true)? = twoStage.poll(now: 11.25, frameAge: 8.3,
+                                                   work: working, headroom: .warm, frame: 3) else {
+    fatalError("the second phase can use the existing recharged credit")
+}
+for i in 1..<4 {
+    _ = twoStage.poll(now: 11.25 + Double(i) / 4, frameAge: 8.3 + Double(i) / 4,
+                      work: costlyCPU, headroom: .warm, frame: 3)
+}
+expectEnd(twoStage.poll(now: 12.25, frameAge: 0.3, work: costlyCPU, headroom: .warm, frame: 4), .energyLimit)
+for i in 1...40 {
+    _ = twoStage.poll(now: 12.25 + Double(i) / 4, frameAge: 0.3 + Double(i) / 4,
+                      work: working, headroom: .warm, frame: 4)
+    precondition(!twoStage.boosting, "a follow-up cannot itself schedule another retry")
+}
 
 print("PASS: loading detection, automatic Eco restore, repeat transitions, energy and time limits, stale frames and lifecycle interruption")

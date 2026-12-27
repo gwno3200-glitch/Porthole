@@ -363,11 +363,11 @@ final class PowerManager {
             LogStore.shared.log(String(format: "[load-boost] armed uptime_ms=%.3f pid=%04x tid=%04x (startup complete)",
                                        now * 1000, present.pid, present.tid))
         }
-        var headroom: SustainedLoadPolicy.Headroom = thermal == .nominal ? .cool : .warm
+        var headroom: SustainedLoadPolicy.Headroom = .cool
         var work: SustainedLoadPolicy.Work?
         var hostThread: UInt64 = 0
         var processCPU = 0.0
-        if loading.needsWork(at: now, frameAge: age) {
+        if loading.needsWork(at: now, frameAge: age, frame: lastPresent) {
             let clamped = MainActor.assumeIsolated { CPUClampMonitor.shared.state == .clamped }
             let pressure = clamp_thermal_pressure()
             let lightPressure = pressure == 1 || pressure == 10
@@ -401,9 +401,9 @@ final class PowerManager {
         } else {
             loadResources = nil
         }
-        guard let change = loading.poll(now: now, frameAge: age, work: work, headroom: headroom) else { return }
+        guard let change = loading.poll(now: now, frameAge: age, work: work, headroom: headroom, frame: lastPresent) else { return }
         switch change {
-        case .began:
+        case .began(let followUp):
             if warmFrameEnergy != nil || (frameHostThread != 0 && frameHostThread != hostThread) { stopFrameAssist() }
             let status = porthole_load_qos_begin(present.pid, present.tid, hostThread)
             guard status == 0 else {
@@ -414,9 +414,10 @@ final class PowerManager {
                 return
             }
             loadHostThread = hostThread
-            LogStore.shared.log(String(format: "[load-boost] start uptime_ms=%.3f gap_ms=%.0f cpu_pct=%.0f cap=30 pid=%04x tid=%04x host_tid=%llu qos=override limit_s=%.0f limit_J=%.0f process_cpu_pct=%.0f",
+            LogStore.shared.log(String(format: "[load-boost] start uptime_ms=%.3f gap_ms=%.0f cpu_pct=%.0f cap=30 pid=%04x tid=%04x host_tid=%llu qos=override limit_s=%.0f limit_J=%.0f process_cpu_pct=%.0f follow_up=%d",
                                        now * 1000, (age ?? 0) * 1000, work?.cpuPercent ?? 0,
-                                       present.pid, present.tid, loadHostThread, headroom.seconds, headroom.joules, processCPU))
+                                       present.pid, present.tid, loadHostThread, followUp ? SustainedLoadPolicy.followUpSeconds : headroom.seconds,
+                                       followUp ? SustainedLoadPolicy.followUpJoules : headroom.joules, processCPU, followUp ? 1 : 0))
         case .ended:
             endLoadBoost(change, at: now)
         }
