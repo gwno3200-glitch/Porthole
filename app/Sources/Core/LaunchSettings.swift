@@ -86,12 +86,13 @@ struct LaunchSettings {
     }
 
     /// Writes what the runtime reads from madeira.cfg and tells PowerManager what this session uses. Call right before a launch.
-    func apply() {
+    func apply(preferBalancedStartup: Bool = false) {
         EngineOptions.migrateSwapMode()
         _ = MadeiraConfig.set("swap-mb", swapMB > 0 ? String(swapMB) : nil)
         _ = MadeiraConfig.set("env.MADEIRA_SWAP_COVERAGE", swapMB > 0 && !swapCoverage.isEmpty ? swapCoverage : nil)
         _ = MadeiraConfig.set("vram-mb", vramMB > 0 ? String(vramMB) : nil)
-        PowerManager.shared.beginSession(mode: power, keepWhenHot: keepModeWhenHot)
+        PowerManager.shared.beginSession(mode: power, keepWhenHot: keepModeWhenHot,
+                                         preferBalancedStartup: preferBalancedStartup)
         LogStore.shared.log("[settings] launch: power=\(power.title) keepHot=\(keepModeWhenHot) swap=\(swapMB)MB/\(swapCoverage.isEmpty ? "classic" : swapCoverage) vram=\(vramMB) audio=\(audioCushionMs)ms precise=\(preciseMath) desktop=\(dockDesktop) resolution=\(displaySize.text)")
     }
 }

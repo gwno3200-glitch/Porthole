@@ -424,7 +424,8 @@ final class SessionController: ObservableObject {
         launchViaSteam = game.dockAppID != nil && game.launchDirect != true && GameFixes.fix(forSteamAppID: game.dockAppID ?? game.steamAppID)?.alwaysDirect != true
         self.game = game
         activeSettings = LaunchSettings.resolve(for: game)
-        activeSettings.apply()
+        let isRuina = GameFixes.isLibraryOfRuina(steamAppID: game.dockAppID ?? game.steamAppID, executable: game.exe)
+        activeSettings.apply(preferBalancedStartup: isRuina)
         // Read by the audio session setup before Wine boots (WineProcessBridge.m), and applied here too in case that setup does not run again.
         let mixAudio = UserDefaults.standard.bool(forKey: Self.mixAudioKey) || game.softwareID != nil
         UserDefaults.standard.set(mixAudio, forKey: "f4.mixAudio.now")

@@ -56,6 +56,9 @@ final class PowerManager {
     private var loadOwnerSince: UInt64 = 0
     private var loadHostThread: UInt64 = 0
     private var loadStartup = SustainedLoadPolicy.Startup()
+    private var preferBalancedStartup = false
+    private var balancedStartupDeadline: Double?
+    private static let balancedStartupLimit: Double = 45
 
     private init() {
         let stored = UserDefaults.standard.object(forKey: key) as? Int
@@ -84,7 +87,11 @@ final class PowerManager {
     /// What the running game uses when it has its own settings; cleared when the session ends. Never written to the saved (global) choice.
     private var sessionMode: PowerMode?
     private var sessionKeepHot: Bool?
-    func beginSession(mode: PowerMode, keepWhenHot: Bool) { sessionMode = mode; sessionKeepHot = keepWhenHot }
+    func beginSession(mode: PowerMode, keepWhenHot: Bool, preferBalancedStartup: Bool = false) {
+        sessionMode = mode
+        sessionKeepHot = keepWhenHot
+        self.preferBalancedStartup = preferBalancedStartup
+    }
     /// The mode this session (or, outside a game, the saved choice) asks for, before any heat override.
     var chosen: PowerMode { sessionMode ?? userMode }
     private var mode: PowerMode { chosen }
@@ -178,10 +185,23 @@ final class PowerManager {
     }
 
     /// Starts applying the settings (call when a game starts) and re-applies on every change.
-    func start() { running = true; apply() }
+    func start() {
+        guard !running else { apply(); return }
+        running = true
+        // Keep the Balanced scheduler and the 30 FPS cap through Ruina's
+        // startup compilation and video. A per-thread boost after a stall
+        // cannot help the startup workers before the game is ready.
+        if preferBalancedStartup, canMonitorLoad, !balancedStartupUnderPressure {
+            let now = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9
+            balancedStartupDeadline = now + Self.balancedStartupLimit
+            LogStore.shared.log("[power] Balanced startup started (30 FPS, at most \(Int(Self.balancedStartupLimit)) s)")
+        }
+        apply()
+    }
     func stop() {
         stopSustainedAssist()
         running = false; sessionMode = nil; sessionKeepHot = nil; autoCool = false; coolRounds = 0
+        preferBalancedStartup = false
         sustained = SustainedFramePolicy()
         loading = SustainedLoadPolicy()
         loadOwner = 0
@@ -197,12 +217,18 @@ final class PowerManager {
 
     private var canAssistFrames: Bool { canMonitorLoad && thermal == .nominal }
 
+    private var balancedStartupUnderPressure: Bool {
+        let pressure = clamp_thermal_pressure()
+        return pressure > 1 && pressure != 10
+    }
+
     var loadTracePowerState: String {
-        "startup_ready=\(loadStartup.ready ? 1 : 0) load_qos=\(loadHostThread) frame_qos=\(frameHostThread) eco=\(madeira_get_eco())"
+        "startup_ready=\(loadStartup.ready ? 1 : 0) load_qos=\(loadHostThread) frame_qos=\(frameHostThread) eco=\(madeira_get_eco()) startup_balanced=\(balancedStartupDeadline == nil ? 0 : 1)"
     }
 
     func observeSustainedFrames(seconds: Double, joules: Double, cpuUnderPressure: Bool) {
-        guard canAssistFrames, loadStartup.ready, !cpuUnderPressure, (0.5...2.5).contains(seconds) else {
+        guard canAssistFrames, balancedStartupDeadline == nil, loadStartup.ready,
+              !cpuUnderPressure, (0.5...2.5).contains(seconds) else {
             stopFrameAssist()
             return
         }
@@ -265,6 +291,7 @@ final class PowerManager {
     private func stopLoadMonitor() {
         loadTimer?.invalidate()
         loadTimer = nil
+        endBalancedStartup(reason: "interrupted")
         interruptLoading()
         loadStartup.breakCadence()
     }
@@ -284,6 +311,12 @@ final class PowerManager {
 
     private func pollLoading() {
         guard canMonitorLoad else { stopLoadMonitor(); return }
+        let tick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let now = Double(tick) / 1e9
+        if let deadline = balancedStartupDeadline {
+            if now >= deadline { endBalancedStartup(reason: "time-limit") }
+            else if balancedStartupUnderPressure { endBalancedStartup(reason: "thermal-pressure") }
+        }
         let present = madeira_last_visible_present()
         let owner = UInt64(present.pid) << 32 | UInt64(present.tid)
         if owner != loadOwner || present.owner_since != loadOwnerSince {
@@ -294,13 +327,12 @@ final class PowerManager {
             loadStartup = SustainedLoadPolicy.Startup()
         }
         guard present.pid != 0, present.tid != 0 else { return }
-        let tick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        let now = Double(tick) / 1e9
         let lastPresent = present.when_ns
         let age = lastPresent > 0 && lastPresent <= tick ? Double(tick - lastPresent) / 1e9 : nil
         let wasReady = loadStartup.ready
         guard loadStartup.observe(now: now, frame: Double(lastPresent) / 1e9) else { return }
         if !wasReady {
+            endBalancedStartup(reason: "frames-stable")
             LogStore.shared.log(String(format: "[load-boost] armed uptime_ms=%.3f pid=%04x tid=%04x (startup complete)",
                                        now * 1000, present.pid, present.tid))
         }
@@ -378,6 +410,13 @@ final class PowerManager {
         loadHostThread = 0
     }
 
+    private func endBalancedStartup(reason: String) {
+        guard balancedStartupDeadline != nil else { return }
+        balancedStartupDeadline = nil
+        if chosen == .sustained { madeira_set_eco(1) }
+        LogStore.shared.log("[power] Balanced startup ended reason=\(reason)")
+    }
+
     private func apply() {
         defer { NotificationCenter.default.post(name: Self.didChange, object: nil) }
         guard running else { return }
@@ -392,7 +431,7 @@ final class PowerManager {
         let hold = mode == .performance && fast && !autoBurst
         DispatchQueue.main.async { ProMotionHold.shared.setPerformance(hold) }
         madeira_set_display_max_fps(Int32(UIScreen.main.maximumFramesPerSecond), 0)
-        let eco = mode == .saver || mode == .sustained
+        let eco = mode == .saver || (mode == .sustained && balancedStartupDeadline == nil)
         madeira_set_eco(eco ? 1 : 0)
         LogStore.shared.log("[power] mode \(mode.title) (chosen \(chosen.title), thermal \(thermalName)): cap \(cap == 3 ? "30" : cap == 0 ? "\(PowerMode.screenMaxFPS) (screen maximum)" : "60") FPS, eco \(eco ? "on" : "off")")
     }
