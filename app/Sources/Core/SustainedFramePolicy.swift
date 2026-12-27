@@ -28,13 +28,15 @@ struct SustainedFramePolicy {
         slowFrames = 0
     }
 
-    mutating func sample(seconds: Double, fps: Double, cpuPercent: Double, joules: Double, loading: Bool = false) {
+    mutating func sample(seconds: Double, fps: Double, cpuPercent: Double, joules: Double, loading: Bool = false, warm: Bool = false) {
         // Discontinuous samples include app switches and suspended timers.
         guard (0.5...2.5).contains(seconds), joules.isFinite, joules >= 0 else {
             stop()
             return
         }
-        credit = min(Self.maxCredit, max(0, credit + Self.energyBudgetWatts * seconds - joules))
+        let budget = warm ? 1.2 : Self.energyBudgetWatts
+        let limit = warm ? 4.0 : Self.maxCredit
+        credit = min(limit, max(0, credit + budget * seconds - joules))
         cooldown = max(0, cooldown - seconds)
         if loading {
             slowTime = 0

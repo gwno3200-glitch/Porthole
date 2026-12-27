@@ -63,7 +63,7 @@ int porthole_load_qos_sample(uint32_t pid, uint32_t tid, struct porthole_load_th
     return result;
 }
 
-static int begin_qos(pthread_override_t *override, uint32_t pid, uint32_t tid, uint64_t host_tid)
+static int begin_qos(pthread_override_t *override, uint32_t pid, uint32_t tid, uint64_t host_tid, qos_class_t qos)
 {
     if (*override) return EBUSY;
     if (!host_tid) return EINVAL;
@@ -76,7 +76,7 @@ static int begin_qos(pthread_override_t *override, uint32_t pid, uint32_t tid, u
         pthread_threadid_np(target, &native_tid) == 0 && native_tid == host_tid) {
         errno = 0;
         // This also applies while the window thread is executing guest CPU work.
-        *override = pthread_override_qos_class_start_np(target, QOS_CLASS_USER_INTERACTIVE, 0);
+        *override = pthread_override_qos_class_start_np(target, qos, 0);
         result = *override ? 0 : (errno ? errno : EIO);
     }
     mach_port_deallocate(mach_task_self(), thread);
@@ -93,14 +93,14 @@ static int end_qos(pthread_override_t *slot)
 
 int porthole_load_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid)
 {
-    return begin_qos(&load_override, pid, tid, host_tid);
+    return begin_qos(&load_override, pid, tid, host_tid, QOS_CLASS_USER_INTERACTIVE);
 }
 
 int porthole_load_qos_end(void) { return end_qos(&load_override); }
 
-int porthole_frame_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid)
+int porthole_frame_qos_begin(uint32_t pid, uint32_t tid, uint64_t host_tid, int warm)
 {
-    return begin_qos(&frame_override, pid, tid, host_tid);
+    return begin_qos(&frame_override, pid, tid, host_tid, warm ? QOS_CLASS_USER_INITIATED : QOS_CLASS_USER_INTERACTIVE);
 }
 
 int porthole_frame_qos_end(void) { return end_qos(&frame_override); }

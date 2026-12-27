@@ -69,6 +69,7 @@ struct SustainedLoadPolicy {
     }
 
     private static let maxJoules = Headroom.cool.joules
+    private static let minimumLoadCredit = 4.0
     private var credit = Self.maxJoules
     private var readyAt = 0.0
     private var lastTick: Double?
@@ -80,8 +81,17 @@ struct SustainedLoadPolicy {
 
     var boosting: Bool { started != nil }
 
+    // During light thermal pressure, both kinds of assistance use the
+    // existing loading credits. Keep enough for a real CPU-bound transition.
+    var canStartWarmFrameAssist: Bool { credit >= Self.minimumLoadCredit + 3 }
+
+    mutating func spendWarmFrameEnergy(_ joules: Double?) -> Bool {
+        credit = joules.map { max(0, credit - $0) } ?? 0
+        return credit > Self.minimumLoadCredit
+    }
+
     func needsWork(at now: Double, frameAge: Double?) -> Bool {
-        boosting || (freshTicks >= 2 && now >= readyAt && credit >= 4 && Self.isStalled(frameAge))
+        boosting || (freshTicks >= 2 && now >= readyAt && credit >= Self.minimumLoadCredit && Self.isStalled(frameAge))
     }
 
     mutating func poll(now: Double, frameAge: Double?, work: Work?, headroom: Headroom) -> Change? {

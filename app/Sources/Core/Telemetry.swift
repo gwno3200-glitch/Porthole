@@ -228,14 +228,14 @@ final class Telemetry {
         let power = PowerManager.shared
         if power.chosen == .sustained {
             if let delta {
-                let underPressure = MainActor.assumeIsolated {
+                let (pressure, clamped) = MainActor.assumeIsolated {
                     let monitor = CPUClampMonitor.shared
-                    return monitor.state == .clamped || monitor.pressure >= 10
+                    return (monitor.pressure, monitor.state == .clamped)
                 }
                 power.observeSustainedFrames(seconds: delta.wall_ms / 1000, joules: Double(delta.energy_nj) / 1e9,
-                                             cpuUnderPressure: underPressure)
+                                             pressure: pressure, clamped: clamped)
             } else {
-                power.observeSustainedFrames(seconds: 0, joules: 0, cpuUnderPressure: true)
+                power.observeSustainedFrames(seconds: 0, joules: 0, pressure: -1, clamped: true)
             }
         }
         s.thermal = power.thermalName

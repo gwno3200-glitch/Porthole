@@ -55,6 +55,27 @@ precondition(overlap.assisting, "waiting for a load does not invalidate a useful
 feed(&overlap, 3, fps: 0, joules: 3.5, loading: true)
 precondition(!overlap.assisting, "overlapping assistance still obeys the energy budget")
 
+var warmFrames = SustainedFramePolicy()
+for _ in 0..<2 {
+    warmFrames.sample(seconds: 1, fps: 12, cpuPercent: 95, joules: 0.3, warm: true)
+}
+precondition(warmFrames.assisting, "light thermal pressure permits a measured frame trial")
+for _ in 0..<3 {
+    warmFrames.sample(seconds: 1, fps: 25, cpuPercent: 95, joules: 3.0, warm: true)
+}
+precondition(!warmFrames.assisting, "warm assistance ends when its smaller energy budget is used")
+
+var sharedEnergy = SustainedLoadPolicy()
+precondition(sharedEnergy.canStartWarmFrameAssist)
+precondition(sharedEnergy.spendWarmFrameEnergy(7))
+precondition(sharedEnergy.canStartWarmFrameAssist)
+precondition(!sharedEnergy.spendWarmFrameEnergy(3))
+precondition(!sharedEnergy.canStartWarmFrameAssist, "keep the remaining credits available for a loading stall")
+for i in 0...44 {
+    _ = sharedEnergy.poll(now: Double(i) / 4, frameAge: 0.03, work: nil, headroom: .warm)
+}
+precondition(sharedEnergy.canStartWarmFrameAssist, "both consumers share the existing warm recharge rate")
+
 print("PASS: sustained frame detection, FPS feedback, energy budget, cooldown and interruption")
 
 var startup = SustainedLoadPolicy.Startup()
